@@ -11,6 +11,7 @@ review_documents(
   draw = c("flagged", "random"),
   seed = 42,
   pages = 1,
+  only = NULL,
   rebuild = FALSE,
   open = interactive()
 )
@@ -40,6 +41,13 @@ without changing what is on it; give another seed for a fresh draw.}
 built (default 1). With \code{correct = TRUE} the page is served, and any
 other page is rendered the moment you turn to it, so the default is
 enough; a page opened to look only can show only the rendered pages.}
+
+\item{only}{Document numbers (the \code{doc} column) to put on the page, in
+place of a draw: a page of just those documents, for example the ones
+whose address \code{\link[=check_addresses]{check_addresses()}} did not find on the list. They were
+chosen, not drawn, so their answers do not count toward the accuracy
+estimate. Run the call again with \code{n} and \code{draw} to return to a drawn
+page.}
 
 \item{rebuild}{Rebuild the page even when one exists. The page is built
 on first use and kept, since building it renders an image of every
@@ -88,5 +96,9 @@ review_documents(res, correct = TRUE)    # correct, then Esc or Ctrl-C
 # the calibration batch: 50 drawn at random, for a fair accuracy figure
 review_documents(res, correct = TRUE, n = 50, draw = "random")
 score_documents(res)
+# only the documents whose address is not on the county's list
+res <- check_addresses(res, "kc_address_points.csv", preset = "king_county_wa")
+not_listed <- res$doc[res$address_check \%in\% c("near", "no_match")]
+review_documents(res, correct = TRUE, only = not_listed)
 }
 }

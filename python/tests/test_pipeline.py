@@ -1154,6 +1154,94 @@ def test_case_table_puts_graded_answers_in_place_of_the_engine(tmp_path):
 
 
 @needs_system_tools
+def test_a_page_of_chosen_documents_is_plain_and_never_counts_as_random(tmp_path):
+    """`only` shows just the chosen documents with the engine's reading in
+    the form (not the settling page), and an answer saved from it is not a
+    random draw, unless an earlier page drew that document at random."""
+    from extract_text.corrections import build_correction
+    from extract_text.pipeline import read_scan
+
+    scan([FIXTURES], out_dir=tmp_path, progress=False)
+    rows, details = read_scan(tmp_path)
+    assert len(rows) >= 4
+    # a random page first: two documents are on record as a random draw
+    write_review(tmp_path, n=2, flagged_first=False, seed=1)
+    drawn = json.loads((tmp_path / "review" / "sample.json").read_text())
+    kept = int(next(iter(drawn)))
+    fresh = next(i for i in range(1, len(rows) + 1)
+                 if str(i) not in drawn and not rows[i - 1].get("flags"))
+
+    html = write_review(tmp_path, only=[fresh, kept]).read_text()
+    assert "const SETTLE = false;" in html
+    assert f"Review: 2 of {len(rows)} documents" in html
+    record = json.loads((tmp_path / "review" / "sample.json").read_text())
+    assert record[str(kept)] == "random" and record[str(fresh)] == "flagged"
+    c = build_correction(fresh, {"truth": {}}, rows, details, tmp_path)
+    assert c["sampled_as"] == "flagged"
+
+    with pytest.raises(ValueError, match="no document numbered"):
+        write_review(tmp_path, only=[len(rows) + 1])
+    with pytest.raises(ValueError, match="plain review page"):
+        write_review(tmp_path, only=[1], graders=True)
+
+
+@needs_system_tools
+def test_case_table_carries_the_address_check_of_the_reading_it_shows(tmp_path):
+    """The check is made on the engine's reading, so it stays on a row the
+    engine read or a person confirmed, and comes off a row whose street a
+    person changed. A check older than the scan is left out."""
+    import os
+    import shutil
+
+    from extract_text.address_check import AddressList, check_scan
+    from extract_text.casetable import case_table
+    from extract_text.corrections import build_correction
+    from extract_text.pipeline import machine_reading, read_scan
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    names = ("synthetic_summons_efiled.pdf", "synthetic_summons_scanned.pdf",
+             "synthetic_kc_printed.pdf")
+    for name in names:
+        shutil.copy(FIXTURES / name, docs / name)
+    out = tmp_path / "all"
+    scan([docs], out_dir=out, progress=False)
+    rows, details = read_scan(out)
+    doc = {r["file"]: i for i, r in enumerate(rows, 1)}
+
+    # a made-up list that holds two of the three addresses as read
+    listed = [rows[doc[n] - 1] for n in names[:2]]
+    reference = tmp_path / "address_points.csv"
+    with open(reference, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["street", "zip", "city"])
+        for r in listed:
+            w.writerow([r["defendant_street"], r["defendant_zip"], r["defendant_city"]])
+    results = check_scan(out, AddressList.from_csv(reference, street="street", zip="zip", city="city"))
+    verdicts = [results[doc[n] - 1]["address_check"] for n in names]
+    assert verdicts[:2] == ["match", "match"] and verdicts[2] in ("near", "no_match")
+
+    def grade(row_no, **changes):
+        truth = {**machine_reading(rows[row_no - 1]), **changes}
+        c = build_correction(row_no, {"truth": truth}, rows, details, out)
+        with open(out / "corrections.jsonl", "a") as f:
+            f.write(json.dumps(c) + "\n")
+
+    grade(doc[names[0]])                                # confirmed as read
+    grade(doc[names[1]], street="4321 PRACTICE BLVD")   # the street corrected
+    by_file = {Path(r["file"]).name: r for r in case_table(out)}
+    assert by_file[names[0]]["source"] == "graded" and by_file[names[0]]["address_check"] == "match"
+    assert by_file[names[1]]["source"] == "graded" and by_file[names[1]]["address_check"] == ""
+    assert by_file[names[2]]["source"] == "engine" and by_file[names[2]]["address_check"] == verdicts[2]
+    assert by_file[names[2]]["address_suggested"] == results[doc[names[2]] - 1]["address_suggested"]
+
+    # the folder is scanned again after the check: the check is stale
+    later = (out / "address_check.csv").stat().st_mtime + 10
+    os.utime(out / "extracted.csv", (later, later))
+    assert {r["address_check"] for r in case_table(out)} == {""}
+
+
+@needs_system_tools
 def test_answers_for_documents_no_longer_at_their_row_are_left_out(tmp_path, capsys):
     """A folder scanned again with a different draw puts other documents at
     the same rows; the earlier answers must not be shown, scored, or learned

@@ -689,6 +689,17 @@ corrections, the check also reports how it did against them, counts only:
 how many of the documents the engine read right and wrong it called match,
 near, and no_match, and how often a suggestion was the corrected street.
 
+The check feeds two later steps. `review_documents(res, correct = TRUE,
+only = not_listed)` in R, or `extract-text review --out DIR --unlisted
+--serve` at a terminal, opens the review page on just the documents the
+list did not confirm. They were chosen, not drawn, so their answers do not
+count toward the accuracy estimate. And the case table (`case_table()`,
+`extract-text case-table`) carries `address_check` and `address_suggested`
+on every row, blank where no check was made and on a row whose street,
+city, or ZIP a person changed, since the check was made on the engine's
+reading. A check older than the scan is left out. Run it again after
+scanning again.
+
 ### How many documents to check
 
 How accurate the engine is on a collection is unknown until a person checks
@@ -1008,6 +1019,32 @@ a flag. Mean similarity rose on all four sets, so what survives is more
 accurate and there is less of it. On 27 cases a four-document swing is
 small-n volatility as much as a finding, but it is a real regression on that
 set and worth watching on the next run rather than rounding away.
+
+**November 2026: a strict measure, on 500 King County summonses.** The
+tables above count an address as right when it is close to the hand label.
+A stricter test took 500 King County summonses from 2013, drawn at random
+from the dissertation set, whose addresses a person typed before either
+engine existed. Strict means the house number and the standardized street
+(number, name, type, and direction) both equal the typed ones. The
+documents were read on 2026-11-20 and scored again on 2026-11-27, after the
+standardizer learned four more spellings (the changelog has them).
+
+| Deterministic engine, of 500 documents | Documents | Share (95 percent interval) |
+|---|---|---|
+| Returned an address | 464 | 92.8% (90 to 95) |
+| House number right | 438 | 87.6% (84 to 90) |
+| Street right | 400 | 80.0% (76 to 83) |
+| Address on King County's address points list as read | 359 | 71.8% (68 to 76) |
+| Street right, among those 359 | 348 | 96.9% (95 to 98) |
+
+Under the earlier standardizer the street was counted right on 383 of the
+500 (76.6 percent). The other 17 differ from the typed line in spelling
+alone, such as "SO." for South. Two cautions go with these figures. The
+rules were written with the 2013 documents in view, so the figures are
+probably a little kind to the engine. And the documents run from 2004 to
+2017, so current filings may read differently. The last two rows are why
+the address check (section 11) matters: an address the list confirms is
+right far more often than one it does not.
 
 For context, the pipeline published in the 2024 paper scored a 0.82 mean
 similarity on the same truth data; the July 2026 original ran 0.87 to 0.92,

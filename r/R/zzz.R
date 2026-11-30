@@ -3,7 +3,7 @@
 # Author: Tim Thomas
 # Created: 2026-08-18
 # Reviewer:
-# Updated: 2026-11-17
+# Updated: 2026-11-30 (a second install brings in an update)
 # =============================================================================
 
 # Module handle, populated lazily on first use so that loading the package
@@ -74,7 +74,9 @@ extracttext_available <- function() {
 #'
 #' Creates the `r-extracttext` Python environment and installs the engine
 #' into it, straight from the project repository. Run once per machine, then
-#' restart R. This installs Python code only; the two helper programs the
+#' restart R. Run it again to bring in an update: the engine is installed
+#' afresh each time, whether or not its version number changed. This
+#' installs Python code only; the two helper programs the
 #' engine shells out to (poppler for PDFs, tesseract for scanned pages) come
 #' from your system package manager, and [extracttext_doctor()] tells you
 #' exactly what to install if they are missing.
@@ -102,9 +104,19 @@ extracttext_install <- function(parquet = TRUE, source = NULL,
   } else {
     paste0(normalizePath(source), extra_txt)
   }
+  had_engine <- isTRUE(tryCatch(reticulate::virtualenv_exists(envname),
+                                error = function(e) FALSE))
   # numpy is not used by the engine; reticulate wants it in any environment
   # it talks to, and installing it here silences that warning for users
   py_install(c(spec, "numpy"), envname = envname, pip = TRUE)
+  # pip keeps an engine it already has when the version number is the same,
+  # so an update published under the same number never arrived (tested
+  # 2026-11-30: a second install from GitHub changed nothing). Install the
+  # engine itself once more, forced, leaving its dependencies alone.
+  if (had_engine && is.null(source)) {
+    py_install(spec, envname = envname, pip = TRUE,
+               pip_options = c("--force-reinstall", "--no-deps"))
+  }
   message("Done. Restart R, then run extracttext_doctor().")
   invisible(envname)
 }

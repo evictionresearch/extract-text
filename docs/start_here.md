@@ -30,7 +30,7 @@ Step 5 means the same thing in all three, and so do the files each step writes.
 | 5 | Grade and score | You check those 50 against the page, fix what is wrong, and read the score |
 | 6 | Teach your forms (optional) | The engine learns where your court's forms print each field |
 | 7 | Scan the whole folder | The engine reads everything, and you grade and score a second 50 |
-| 8 | Build the table | One row per document, your answers in place of the engine's wherever you gave one |
+| 8 | Build the table | Check the addresses against a list of real ones if you have one, then build one row per document, your answers in place of the engine's wherever you gave one |
 
 ### 1. Install three free programs
 
@@ -48,7 +48,7 @@ Read the made-up summons that comes with the package and compare the result with
 
 Start with a random 50 of your documents, not the whole folder. A scanned page takes about 5 seconds to read, so the sample takes a few minutes. The result is not ready to use. Nobody knows yet how often it is right on your documents.
 
-**Practice first, on made-up documents.** Steps 4 to 8 run on the package's 15 made-up documents as well as on real ones, so you can learn the grading page before you open a court record. The script and the Get started page have the lines that fetch them. The documents are few and partly repeat one another, so the practice scores mean nothing.
+**Practice first, on made-up documents.** Steps 4 to 8 run on the package's 15 made-up documents as well as on real ones, so you can learn the grading page before you open a court record. The script and the Get started page have the lines that fetch them. The documents are few and partly repeat one another, so the practice scores mean nothing. The same folder holds a made-up address list, `synthetic_address_points.csv`, for the check in step 8.
 
 **Which documents to put in the folder.** The engine reads one document at a time and writes one row for every file, whatever kind of document the file is. Its rules are built for the summons. If your folder holds whole case files (complaints, orders, returns of service), a case gets a row for each of them. When the file names say which documents are summonses, scan those alone. The script shows how.
 
@@ -64,7 +64,7 @@ A page opens in your browser. It shows each document beside what the engine read
 
 Plan on about an hour for 50 documents. You can stop at any point and pick up where you left off. [`GRADING.md`](../GRADING.md) says what belongs in each field, and [`grading_with_boxes.md`](grading_with_boxes.md) covers the boxes.
 
-Then read the score. It has one row per field: how many documents you checked, and how many the engine got right, nearly right, left blank, or got wrong. Say the street row shows 43 right of 50 checked. The engine read the street right on 86 percent of your sample, and because 50 is a small sample, the share for the whole folder is probably between about 76 and 96 percent.
+Then read the score. It has one row per field: how many documents you checked, and how many the engine got right, nearly right, left blank, or got wrong. The script adds the share right in percent. Say the street row shows 43 right of 50 checked. The engine read the street right on 86 percent of your sample, and because 50 is a small sample, the share for the whole folder is probably between about 76 and 96 percent.
 
 No score is right for everyone. Ask what the table is for. A count of filings by ZIP code can live with a street that is wrong one time in seven, and a mailing to tenants cannot. Look only at the fields you will use, and grade those with care, because a field you leave as the engine filled it is counted as right.
 
@@ -90,13 +90,21 @@ Then grade 50 more documents, drawn at random from the full run, the same way as
 
 ### 8. Build the table
 
-The package writes `case_table.csv` in your results folder, one row per document. Wherever you graded a document, in either sample, your answer replaces the engine's, and the `source` column says which each row carries. The table is the input to the next stage of work, cleaning the names and addresses.
+**First, if you have one, check the addresses against a list of real ones.** A county's list of the addresses that exist (its address points, from the county GIS office, saved as a CSV file) settles what no document can, whether an address is real. The check marks each address the engine read as `match` (on the list as read), `near` (the same house number on a street spelled almost the same, or on the same street under another ZIP code), or `no_match`. On 500 King County summonses from 2013, the list confirmed the engine's address on 359, and the street was right on 348 of those, 97 percent ([the manual, section 13](manual.md#13-accuracy-measured-honestly)). A `match` is an address to trust. The others are the ones to look at.
+
+The package then opens the review page on just the documents the list did not confirm. Grade them, and their rows carry your answer. You chose these documents, so their answers leave the score from step 7 as it was. A `no_match` is not proof of an error. Lists hold today's addresses, and a building since demolished will not match a correct reading of an old filing.
+
+**Then build the table.** The package writes `case_table.csv` in your results folder, one row per document. Wherever you graded a document, your answer replaces the engine's, and the `source` column says which each row carries. `address_check` carries the list's verdict on the address in the row. That gives three kinds of row. A `graded` row is a person's answer. An `engine` row with `match` is the engine's reading, confirmed by the list. Any other `engine` row is the engine's reading alone, so check it before you rely on it. The table is the input to the next stage of work, cleaning the names and addresses.
 
 ## What grading does
 
 Grading does three things. The score tells you which fields to trust. Your answers go into the final table. And your boxes can teach the engine your court's forms, once you approve the template.
 
 Grading does not change the engine's rules. Run the engine again on the same documents and it gives the same answers. Its readings change only when you update the package, change a rule on your own copy ([`changing_rules.md`](changing_rules.md)), or approve a template. Scan again only then. A second scan into the same folder keeps your corrections.
+
+## Updating
+
+When a new version is published, run the install of step 2 again. In R that is the two install lines of the script, then a restart of R. At a terminal it is the `pip install` line with `--force-reinstall --no-deps` after `install`, because pip keeps the copy it has when the version number is unchanged. Then scan again and grade a fresh random sample, since the old score describes the old rules.
 
 ## When something goes wrong
 
@@ -142,9 +150,15 @@ extract-text scan DOCS --engine deterministic --out RESULTS/all --templates RESU
 extract-text review --out RESULTS/all --random 50 --serve
 extract-text score --out RESULTS/all
 
-# 8. Build the table
+# 8. Check the addresses against a list (optional: --street, --zip, and
+#    --city name the list's columns, or --preset king_county_wa), grade the
+#    ones the list did not confirm, then build the table
+extract-text check-addresses --out RESULTS/all --reference address_points.csv --street ADDRESS --zip ZIP --city CITY
+extract-text review --out RESULTS/all --unlisted --serve
 extract-text case-table --out RESULTS/all --graded RESULTS/sample --save RESULTS/case_table.csv
 ```
+
+To practice the address check, the made-up list is `synthetic_address_points.csv` in the same `fixtures` folder, with `--preset king_county_wa`.
 
 ## The same steps in Python
 
@@ -180,7 +194,10 @@ rows_all = scan(docs_dir, engine="deterministic", out_dir=f"{results}/all",
 #   $ extract-text review --out RESULTS/all --random 50 --serve
 #   $ extract-text score --out RESULTS/all
 
-# 8. Build the table
+# 8. Check the addresses against a list (optional), grade the ones the
+#    list did not confirm, then build the table
+#   $ extract-text check-addresses --out RESULTS/all --reference address_points.csv --street ADDRESS --zip ZIP --city CITY
+#   $ extract-text review --out RESULTS/all --unlisted --serve
 #   $ extract-text case-table --out RESULTS/all --graded RESULTS/sample --save RESULTS/case_table.csv
 ```
 

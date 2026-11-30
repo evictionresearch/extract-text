@@ -3,7 +3,7 @@
 # Author: Tim Thomas
 # Created: 2026-10-29
 # Reviewer:
-# Updated: 2026-11-10
+# Updated: 2026-11-30 (the address check in the case table)
 # =============================================================================
 
 #' Check a scan's readings against the page images
@@ -53,6 +53,12 @@
 #'   built (default 1). With `correct = TRUE` the page is served, and any
 #'   other page is rendered the moment you turn to it, so the default is
 #'   enough; a page opened to look only can show only the rendered pages.
+#' @param only Document numbers (the `doc` column) to put on the page, in
+#'   place of a draw: a page of just those documents, for example the ones
+#'   whose address [check_addresses()] did not find on the list. They were
+#'   chosen, not drawn, so their answers do not count toward the accuracy
+#'   estimate. Run the call again with `n` and `draw` to return to a drawn
+#'   page.
 #' @param rebuild Rebuild the page even when one exists. The page is built
 #'   on first use and kept, since building it renders an image of every
 #'   document shown.
@@ -69,13 +75,24 @@
 #' # the calibration batch: 50 drawn at random, for a fair accuracy figure
 #' review_documents(res, correct = TRUE, n = 50, draw = "random")
 #' score_documents(res)
+#' # only the documents whose address is not on the county's list
+#' res <- check_addresses(res, "kc_address_points.csv", preset = "king_county_wa")
+#' not_listed <- res$doc[res$address_check %in% c("near", "no_match")]
+#' review_documents(res, correct = TRUE, only = not_listed)
 #' }
 review_documents <- function(out_dir, correct = FALSE, n = 30,
                              draw = c("flagged", "random"), seed = 42, pages = 1,
-                             rebuild = FALSE, open = interactive()) {
+                             only = NULL, rebuild = FALSE, open = interactive()) {
   out_dir <- scan_folder(out_dir)
   page <- file.path(out_dir, "review", "index.html")
-  if (rebuild || !missing(n) || !missing(draw) || !missing(seed) || !missing(pages)
+  if (!is.null(only)) {
+    only <- sort(unique(as.integer(only)))
+    if (!length(only) || anyNA(only)) cli::cli_abort("{.arg only} holds no document numbers.")
+    cli::cli_progress_step("Building the review page for {length(only)} document{?s}")
+    pipeline_module()$write_review(out_dir, seed = as.integer(seed), only = as.list(only),
+                                   pages = as.integer(pages))
+    cli::cli_progress_done()
+  } else if (rebuild || !missing(n) || !missing(draw) || !missing(seed) || !missing(pages)
       || !file.exists(page)) {
     draw <- match.arg(draw)
     n <- if (is.infinite(n)) .Machine$integer.max else as.integer(n)
@@ -208,7 +225,10 @@ score_documents <- function(out_dir, save = NULL) {
 #'   `defendant_unit`, `defendant_city`, `defendant_state`, `defendant_zip`,
 #'   `defendant_address_std`, `source` (`graded`, `engine`, or `unreadable`,
 #'   which keeps the engine's reading of a page a person could not read),
-#'   `flags`, and `text_source`.
+#'   `address_check` and `address_suggested` (from [check_addresses()], when
+#'   it was run on this scan; blank otherwise, and blank on a row whose
+#'   street, city, or ZIP a person changed, since the check was made on the
+#'   engine's reading), `flags`, and `text_source`.
 #' @export
 #' @examples
 #' \dontrun{

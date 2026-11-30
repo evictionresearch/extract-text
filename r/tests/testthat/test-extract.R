@@ -213,3 +213,29 @@ test_that("the load-time Python binding stands down when the user chose a Python
   expect_false(bind_engine_python())
   if (is.na(had)) Sys.unsetenv("RETICULATE_PYTHON") else Sys.setenv(RETICULATE_PYTHON = had)
 })
+
+test_that("the address check reaches the review page and the case table", {
+  skip_if_not(extracttext_available(), "Python engine not installed")
+  skip_if_not(have_fixture_files, "fixture files not present (not a full clone)")
+  skip_if_not(have_system_tools, "poppler not installed")
+  address_list <- file.path(fixtures_dir, "synthetic_address_points.csv")
+  skip_if_not(file.exists(address_list), "made-up address list not present")
+
+  out_dir <- file.path(tempdir(), "et-address-table")
+  res <- scan_documents(file.path(fixtures_dir, c("synthetic_summons_efiled.pdf",
+                                                   "synthetic_kc_efiled.pdf")),
+                        out_dir = out_dir, progress = FALSE)
+  res <- suppressMessages(check_addresses(res, address_list, preset = "king_county_wa"))
+  expect_identical(res$address_check, c("match", "match"))
+
+  # a page of chosen documents is the plain page, and is not a random draw
+  expect_identical(suppressMessages(review_documents(res, only = 2, open = FALSE)), out_dir)
+  drawn <- reticulate::import("json")$loads(
+    readChar(file.path(out_dir, "review", "sample.json"), 1e6))
+  expect_identical(drawn[["2"]], "flagged")
+  expect_error(review_documents(res, only = integer(), open = FALSE), "no document numbers")
+
+  cases <- case_table(res)
+  expect_true(all(c("address_check", "address_suggested") %in% names(cases)))
+  expect_identical(cases$address_check, c("match", "match"))
+})

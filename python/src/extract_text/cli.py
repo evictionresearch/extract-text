@@ -121,6 +121,21 @@ def cmd_review(args):
     if args.rows and args.graders:
         page = write_review(args.out, seed=args.seed, graders=True, attorneys=args.attorneys,
                             order=args.order, overlap=args.overlap, rows=args.rows, pages=pages, **look)
+    elif args.only or args.unlisted:
+        only = list(args.only or [])
+        if args.unlisted:
+            from .casetable import address_checks
+
+            checks = address_checks(args.out)
+            if not checks:
+                raise SystemExit("No address check is saved for this scan. Run "
+                                 "`extract-text check-addresses` on it first.")
+            only += [doc for doc, c in checks.items()
+                     if c.get("address_check") in ("near", "no_match")]
+            if not only:
+                raise SystemExit("Every address that was checked is on the list.")
+        page = write_review(args.out, seed=args.seed, attorneys=args.attorneys, only=only,
+                            pages=pages)
     elif args.rows:
         # the settling page adds the attorney box wherever a grader answered
         # it; asking on every card saved an unread box as "no attorney"
@@ -271,6 +286,10 @@ def cmd_case_table(args):
     by_source = Counter(r["source"] for r in table)
     print(f"Documents in the table: {len(table)} (" + ", ".join(
         f"{n} {source}" for source, n in sorted(by_source.items())) + ")")
+    by_check = Counter(r["address_check"] for r in table if r["source"] != "graded")
+    if any(by_check[k] for k in ("match", "near", "no_match")):
+        print("Addresses the engine read and nobody graded, against the address list: "
+              + ", ".join(f"{by_check[k]} {k}" for k in ("match", "near", "no_match")))
     print(f"Table saved to {args.save}", file=sys.stderr)
     return 0
 
@@ -365,6 +384,13 @@ def main(argv=None):
                    help="a page of just these document numbers, showing every grader's "
                         "answer, for settling disagreements; with --graders, a blind "
                         "graders' page of just these documents that records each name")
+    a.add_argument("--only", type=_row_list, default=None, metavar="N,N,...",
+                   help="the plain page for just these document numbers, each form starting "
+                        "from the engine's reading; their answers do not count toward the "
+                        "accuracy estimate")
+    a.add_argument("--unlisted", action="store_true",
+                   help="the plain page for the documents whose address the address list did "
+                        "not confirm (near or no_match from `extract-text check-addresses`)")
     a.add_argument("--attorneys", type=_count_or_all, default=0, metavar="N",
                    help="also ask for the plaintiff's attorney on N documents drawn at "
                         "random (the same documents for every grader of a folder), or 'all'")

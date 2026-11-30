@@ -757,7 +757,7 @@ def evidence_boxes(detail: dict) -> tuple[str, str]:
 
 def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=False,
                  attorneys=0, order="worst", overlap=0, rows=None, pages=1, blind=False,
-                 fields="all"):
+                 fields="all", only=None):
     """Build review/index.html from a finished scan directory: page-1 image
     beside the extracted fields, flagged documents first, then a seeded
     sample of the rest. This is where a person checks the machine's work.
@@ -796,6 +796,13 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
     the documents one person has already graded) can be graded again
     blind.
 
+    `only` builds the plain page for just those document numbers, each form
+    starting from the engine's reading as usual: the documents a person
+    chose to check, such as those whose address is not on a list of real
+    addresses. They were chosen, not drawn, so their answers never count
+    toward the accuracy estimate, unless an earlier page drew them at
+    random.
+
     `blind` is for gold sets, whose answers measure accuracy: the form
     starts empty, and no engine's reading, box, flag, or agreement note is
     on the page, nor a button that fills the form from an engine. The order
@@ -819,6 +826,8 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
         raise ValueError("a form with the address alone is for blind pages only")
     if blind and rows and not graders:
         raise ValueError("the settling page shows graders' answers, so it cannot be blind")
+    if only and (rows or graders or blind):
+        raise ValueError("`only` builds the plain review page; leave off rows, graders, and blind")
     address_only = blind and fields == "address"
     if blind:
         flagged_first, order = False, "random"
@@ -863,13 +872,22 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
         if random_order:
             drawn = {i: "random" for i, _ in subset}
         drawn.update({i: "random" for i in shared})
-    if rows:
-        wanted = sorted({int(i) for i in rows})
+    if rows or only:
+        wanted = sorted({int(i) for i in rows or only})
         missing = [i for i in wanted if not 1 <= i <= len(numbered)]
         if missing:
             raise ValueError(f"no document numbered {missing[0]} in this scan")
         subset = [numbered[i - 1] for i in wanted]
-    else:
+    if only:
+        # keep what earlier pages recorded, and mark the rest as chosen: a
+        # row with no record would otherwise be taken for a random draw
+        try:
+            earlier = json.loads((rev / "sample.json").read_text())
+        except (OSError, ValueError):
+            earlier = {}
+        earlier.update({str(i): earlier.get(str(i), "flagged") for i in wanted})
+        (rev / "sample.json").write_text(json.dumps(earlier))
+    elif not rows:
         (rev / "sample.json").write_text(
             json.dumps({str(i): how for i, how in sorted(drawn.items())}))
     # its own seeded draw, so turning it on never changes which documents

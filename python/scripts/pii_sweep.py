@@ -79,6 +79,7 @@ SYNTHETIC_WHITELIST = [
     "1234 115th St Ct",
     "123 4th Street",              # the Cityscape rail-failure illustration
     "123 4th street",
+    "123 Fourth Street",           # standardizer test: the same illustration with its ordinal spelled out
     "L234 EXAMPLE ST",              # OCR-repair documentation example, synthetic (replaced 2026-10-20)
     "1234 Example",
     "Sampleton, WA 98100",         # invented city used in the card tests

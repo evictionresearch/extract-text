@@ -52,6 +52,13 @@ any of 14 reads at temperature 0, and the backend sets no temperature, so
 the model's own default of 1 applies. It is not part of the 2026-11 run;
 the reading rule applies to `ai`. The reading rule for a run is written down before it (MAINTENANCE.md and
 the project's issue tracker), not after.
+
+The strict measure compares standardized streets, and the standardizer has
+forms (`extract_text.standardize`). `--standardizer 1`, given before the
+command, scores with the form used through 0.4.2, so a table made before
+form 2 can be printed again beside the new one from the same saved readings:
+
+    python scripts/head_to_head.py --standardizer 1 score --truth TRUTH.csv --out OUT --n 500
 """
 
 from __future__ import annotations
@@ -65,6 +72,7 @@ from collections import Counter
 from pathlib import Path
 
 from extract_text import evaluate as ev
+from extract_text import standardize
 
 DEFAULT_SEED = 20261119
 DEFAULT_MODEL = "qwen3.5:9b"
@@ -308,7 +316,7 @@ def cmd_score(args) -> int:
     truths = {c: ev.truth_key(truth_rows[c]["plainAddress"]) for c in cases}
     lines = [f"Head to head on the {args.part} part: {len(cases)} of {len(drawn)} drawn cases read by every lane "
              f"({', '.join(lanes)}). Seed {args.seed}.",
-             "Shares carry a 95 percent interval in brackets."]
+             f"Shares carry a 95 percent interval in brackets. Standardizer form {standardize.FORM}."]
     how = Counter(t["how"] for t in truths.values())
     lines.append("Typed lines split by: " + ", ".join(f"{h} {how[h]}" for h in ev.SPLIT_KINDS if how[h]) + ".")
     for lane, got in lanes.items():
@@ -647,6 +655,9 @@ def cmd_loss(args) -> int:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--standardizer", type=int, choices=standardize.FORMS, default=None,
+                   help="the standardizer's form, given before the command; 1 reproduces a table "
+                        "made before form 2 (default: the package's current form)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(a, truth=True, out=True):
@@ -723,6 +734,8 @@ def main(argv=None) -> int:
     a.set_defaults(fn=cmd_loss)
 
     args = p.parse_args(argv)
+    if args.standardizer:
+        standardize.FORM = args.standardizer
     return args.fn(args)
 
 

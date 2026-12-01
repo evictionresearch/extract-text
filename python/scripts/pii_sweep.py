@@ -169,6 +169,28 @@ SYNTHETIC_WHITELIST = [
     "Aaaaaa Aaa, WA 99999",
     "1234 COURT ST",
     "1234 N. AVE",
+    # rules round 1 (2026-11-30): made-up lines for the parser-fault tests in
+    # test_summons.py and the made-up pages of test_no_candidate_check.py
+    "4817 EXAMPLE AVE",
+    "4817 12TH AVE",            # also "123 4817 12TH AVENUE", a number ahead of the house
+    "4817 SAMPLE AVE",          # also "18 4817 SAMPLE AVE", the rail rule kept
+    "48170 123 AVE",            # a numbered street printed without its ordinal
+    "9999 Aaaaaaa Ave",         # a masked shape, not an address
+    "9 Aa AVE",                 # a masked shape by words
+    # rules round 2 (2026-11-30): made-up lines for the round 2 tests in
+    # test_summons.py and test_no_candidate_check.py, the same 4817 / 101 /
+    # 123 house numbers and EXAMPLE / SAMPLETON vocabulary
+    "101 B STREET",             # a quoted one-letter street, quotes dropped
+    "4817 56TH Avenue",         # ordinal misreads and dashes ("56th", "56TH Ave")
+    "4817 56TH Ave",
+    "4817 North 145TH Street",  # a registered sign read for the ordinal
+    "4817 North 5TH Street",    # a cent sign read for the ordinal
+    "123 5th Avenue",           # an em dash glued to the street number
+    "4817 S. 200th Street",     # a direction glued to the house number
+    "48170 Example Avenue",
+    "4817 SE 12th Street",      # "OCCUPANTS AT" with no colon, a negative test
+    "Ville, WA. 98100",         # "Sample Ville", an invented city split over two lines
+    "Aaaaaaaaa, WA 99999",      # a masked shape, not an address
 ]
 
 # Skipped paths: this script, the two rule files whose job is to hold the

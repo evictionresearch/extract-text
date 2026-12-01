@@ -113,8 +113,24 @@ UNIT = (
 # compound tail the street truncates at "St" and the court and direction are
 # lost. The compound list is tight (court/place/circle) because the common
 # suffixes would eat the following city ("TERRACE SPRINGFIELD").
+# "NO." ahead of the street name is North ("1234 NO. 123RD ST"). It is not
+# in DIRECTION, so before 2026-11-30 it was read as the first word of the
+# name, and the stopword test below then threw the whole address away: the
+# parser returned nothing (found on a made-up line, 2026-11-25). Only the
+# dotted form counts; a bare "NO" is also a word.
+# Rules round 2 (2026-11-30, masked no-candidate report). Three more OCR
+# readings of a superscript ordinal are name characters: an opening curly
+# quote ('56“ Avenue'), a registered sign ('145® Street'), and a cent sign
+# after a quote ('5"¢ Street'). The opening curly quote also lets a quoted
+# one-letter street through ('101 “B” St. S.E.'), which the pattern refused
+# when only the closing quote was in the class. And an en or em dash may
+# stand between the house number and the name ("1234 — 56th Avenue"), but
+# not ahead of a bare number, so "2 — 1234 EXAMPLE AVE" is never read as
+# house 2 on a street that starts with 1234.
+_NAME_TOKEN = r"[\w'\"’”“.\-%°™®¢]+"
 STREET_RE = re.compile(
-    rf"\b(\d{{1,6}})\.?[\s-]+((?:{DIRECTION}\.?\s+)?[\w'\"’”.\-%°™]+(?:\s+[\w'\"’”.\-%°™]+){{0,4}}?"
+    rf"\b(\d{{1,6}})\.?(?:[\s-]+|\s*[–—]+\s*(?!\d+\s))"
+    rf"((?:(?:{DIRECTION}\.?|NO\.)\s+)?{_NAME_TOKEN}(?:\s+{_NAME_TOKEN}){{0,4}}?"
     rf"\s+{STREET_SUFFIX}\.?(?:\s+(?:CT|COURT|PL|PLACE|CIR|CIRCLE)\.?)?"
     rf"(?:\s+(?:{DIRECTION}|NO\.(?!\s*[#\d]))\.?(?!\w))?)((?:\s+|\s*,\s*){UNIT})?",
     re.IGNORECASE,
@@ -178,11 +194,62 @@ TO_ANCHOR_RE = re.compile(
     r"|^\s*(?:\S{1,4}\s+){0,2}TO\s+(?:THE\s+)?DEFENDANT\S*\s*:?",
     re.IGNORECASE,
 )
-ADDRESS_LABEL_RE = re.compile(r"^\s*ADDRESS\s*:", re.IGNORECASE)
+# "AT:" is a label too (rules round 2, 2026-11-30): many service blocks print
+# "TO: names" over "AT: 1234 Example Ave S, Apt. 5, Sampleton, Washington,
+# 98100", a whole address on one line. Only "AT" or "At" at the head of the
+# line, behind up to two short junk tokens as the TO: anchor allows; never
+# "at" in prose, and never "OCCUPANTS AT 1234 ...", which has no colon and
+# a long word ahead of it. "ADDRESS:" is unchanged: at the head of the line,
+# in any case, with no junk ahead.
+ADDRESS_LABEL_RE = re.compile(r"^\s*(?:(?i:ADDRESS)\s*:|(?:\S{1,4}\s+){0,2}A[Tt]\s*:)")
+_ADDRESS_WORD_RE = re.compile(r"^\s*ADDRESS\s*:", re.IGNORECASE)
+
+
+def starts_address_block(text) -> bool:
+    """Whether a line is an address label that starts a block: "ADDRESS:"
+    as before, or "AT:" with a house number right after it (up to three
+    marks first, as in "AT: — 1234"), so "DATE AT: 9:30 A.M." and an "AT:"
+    with nothing after it start nothing."""
+    m = ADDRESS_LABEL_RE.match(text)
+    if not m:
+        return False
+    return bool(_ADDRESS_WORD_RE.match(text) or re.match(r"[\W_]{0,3}\d{1,6}\s", text[m.end():]))
 PREMISES_RE = re.compile(
     r"PREMISES\s+(?:LOCATED|SITUATED)\s+AT\s+(.{8,140}?)(?:[.;]\s|\n|$)",
     re.IGNORECASE | re.DOTALL,
 )
+# The premises sentence in other words (rules round 2, 2026-11-30, masked
+# no-candidate report, about 35 documents by shape across four gates):
+# "premises (“Premises”) located at: 1234 ...", "premises commonly known as
+# 1234 ..." (three masked words of 8, 5, and 2 letters; the words are
+# inferred from their lengths), "premises at 1234 ...", "premises (the
+# “Premises”) in Sample County, Washington, located at 1234 ...", and
+# "located in Sample County, Washington, commonly known as 1234 ...".
+# Tried only where PREMISES_RE finds nothing it can read. Three guards: the
+# address must start within three characters of the phrase (a house number,
+# so "the premises at the time of service" is no anchor); the words between
+# "premises" (or "located in") and the phrase stay inside one sentence and
+# hold no plaintiff, attorney, office, or counsel word, so a plaintiff's or
+# attorney's address named later in the sentence is not taken; and that
+# stretch is 120 characters at most.
+_PREMISES_SPAN = r"(?:(?![.;]\s|\b(?:plaintiff|attorney|office|counsel)).){0,120}?"
+PREMISES_MORE_RE = re.compile(
+    rf"(?:PREMISES\b{_PREMISES_SPAN}\b(?:(?:LOCATED|SITUATED)\s+AT|(?:COMMONLY\s+)?KNOWN\s+AS)"
+    rf"|PREMISES\s+AT"
+    rf"|LOCATED\s+IN\b{_PREMISES_SPAN}\bCOMMONLY\s+KNOWN\s+AS)"
+    r"\s*:?\s*(?=[\W_]{0,3}\d)(.{8,140}?)(?:[.;]\s|\n|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def premises_sentences(text):
+    """The premises sentences of a page's text, as matches whose group 1 is
+    the address part: PREMISES_RE's first, then PREMISES_MORE_RE's in
+    order."""
+    m = PREMISES_RE.search(text)
+    if m:
+        yield m
+    yield from PREMISES_MORE_RE.finditer(text)
 # prose that ends the TO: block
 PROSE_STOP_RE = re.compile(
     r"(this is (a )?notice|a lawsuit has been started|your landlord is asking|"
@@ -242,11 +309,35 @@ def repair_house_numbers(t):
     return " ".join(out), n
 
 
+def _a_street(m, t) -> bool:
+    """Whether a match whose name is the stopword "A" is the street named A.
+
+    "1234 A STREET SE #B-12" was thrown away whole because "a" is a
+    stopword (rules round 2, 2026-11-30: about 10 documents in the masked
+    no-candidate report, every one printed with a direction after the type
+    word). The name must be the capital letter A alone, directly ahead of a
+    type word, and the type word must be followed by a direction, a unit,
+    or a comma. That keeps out prose in capitals such as "ON MAY 5 A COURT
+    WILL HEAR", where a verb follows the type word. A street named A
+    printed with nothing after its type word ("1234 A ST" at the end of a
+    line) is still refused."""
+    toks = m.group(2).split()
+    if toks[0] != "A" or len(toks) < 2 or not _TYPE_WORD_RE.fullmatch(toks[1]):
+        return False
+    direction_after = len(toks) >= 3 and re.fullmatch(rf"{DIRECTION}\.?", toks[-1], re.IGNORECASE)
+    return bool(direction_after or m.group(3) or t[m.end():].lstrip().startswith(","))
+
+
 def _first_street_match(t):
     """First STREET_RE hit whose street name doesn't lead with a stopword
     (stopword-led matches are OCR scrambles, e.g. "98387 the enter court")."""
     for m in STREET_RE.finditer(t):
-        if m.group(2).split()[0].rstrip(".").lower() in STREET_STOPWORDS:
+        toks = m.group(2).split()
+        # a leading "NO." is North when a name and a type word follow it
+        # ("NO. 123RD ST"); "NO. ST" alone is still a scramble
+        if toks[0].upper() == "NO." and len(toks) >= 3:
+            toks = toks[1:]
+        if toks[0].rstrip(".").lower() in STREET_STOPWORDS and not _a_street(m, t):
             continue
         return m
     return None
@@ -272,20 +363,35 @@ def _skip_rail_house_number(t, sm):
     correctly, but changed which block the extractor selected on one filing in
     250, once swapping a correct defendant address for the plaintiff
     attorney's. Fixing it at parse time cannot move a block boundary.
+
+    Other numbers printed ahead of the house number get the same treatment
+    on narrower terms (2026-11-30): "123 4567 12TH AVENUE NE" was read as
+    house 123 on the street "4567 12TH AVENUE NE", a shape the masked
+    development losses of 2026-11-25 show about 10 times (a three- or
+    five-digit number ahead of a four- or five-digit house). Outside rail
+    range the second number must have three digits or more, so "1234 5
+    MILE DR" keeps its house, and the street it starts must not open with
+    a type word, so a numbered street printed without its ordinal ("1234
+    128 ST CT SW") is never cut down to "128 ST CT SW".
     """
     if sm is None:
         return sm
     house = sm.group(1)
-    if not (len(house) <= 2 and 1 <= int(house) <= 28):
-        return sm
+    rail = len(house) <= 2 and 1 <= int(house) <= 28
     after = sm.start(1) + len(house)
-    if not re.match(r"\s+\d{1,6}\s", t[after:]):
+    second = re.match(r"\s+(\d{1,6})\s", t[after:])
+    if not second or (not rail and len(second.group(1)) < 3):
         return sm
     alt = _first_street_match(t[after:])
     if alt is None or alt.start() > 2:
         return sm
+    if not rail and _TYPE_WORD_RE.fullmatch(alt.group(2).split()[0]):
+        return sm
     shifted = STREET_RE.search(t, after)
     return shifted if shifted is not None else sm
+
+
+_TYPE_WORD_RE = re.compile(rf"{STREET_SUFFIX}\.?", re.IGNORECASE)
 
 
 # Words that end up in front of "WA"/"Washington" without being a city.
@@ -328,7 +434,9 @@ def _clean_city(raw_city):
 # OCR reads a superscript ordinal as a quote or a degree sign: 150TH ST
 # arrives as 150" ST or 150° ST. The street pattern accepts those characters
 # so the address is found; the street column should still say 150TH.
-_ORDINAL_MISREAD_RE = re.compile(r"(\d+)[\"'\u2019\u201d%\u00b0\u2122]+(?=\s|$)")
+# The opening curly quote, the registered sign, and the cent sign were added
+# in rules round 2 (2026-11-30), with STREET_RE's name characters.
+_ORDINAL_MISREAD_RE = re.compile(r"(\d+)[\"'\u2019\u201c\u201d%\u00b0\u2122\u00ae\u00a2]+(?=\s|$)")
 
 
 def _ordinal(n: int) -> str:
@@ -377,6 +485,23 @@ def _repair_after_suffix(text: str) -> str:
     return _SECTION_SIGN_RE.sub("S", _GLUED_DIRECTION_RE.sub(r"\1. \2", text))
 
 
+# A direction glued to the house number: "AT: 1234S. 200th Street" is house
+# 1234, South 200th (rules round 2, 2026-11-30, masked no-candidate report).
+# Split only when the letters are a direction in capitals and a period or a
+# numbered street follows, so a lettered house number ("1234B Example St",
+# "1234A Sample St") is left as printed; the street pattern does not read
+# those, as before.
+_GLUED_HOUSE_DIRECTION_RE = re.compile(
+    r"\b(\d{1,6})([NS]\.?[EW]|[NSEW])(?=\.\s|\.?\s+\d{1,3}(?i:st|nd|rd|th)\b)")
+
+# a one-letter street name in quotes, right after the house number and any
+# direction ('101 “B” St. S.E.'); the quotes go from the street column,
+# which is how standardizer form 2 writes it (quotation marks dropped)
+_QUOTED_LETTER_RE = re.compile(
+    rf"^(\d+\s+(?:{DIRECTION}\.?\s+)?)[\"'‘’“”]([A-Za-z])[\"'‘’“”](?=\s)",
+    re.IGNORECASE)
+
+
 def parse_address(text):
     """Split a joined address string into components; returns None if no
     street pattern is present. Keeps the raw string alongside components."""
@@ -400,6 +525,13 @@ def parse_address(text):
         sm2 = _first_street_match(t2)
         if sm2 and (sm is None or sm2.start() < sm.start()):
             t, sm, repaired = t2, sm2, True
+    # a direction glued to the house number competes the same way: by
+    # position, strictly earlier only
+    t3 = _GLUED_HOUSE_DIRECTION_RE.sub(r"\1 \2", t)
+    if t3 != t:
+        sm3 = _skip_rail_house_number(t3, _first_street_match(t3))
+        if sm3 and (sm is None or sm3.start() < sm.start()):
+            t, sm = t3, sm3
     if not sm:
         return None
     # the unit group carries its separator, so a comma-led unit
@@ -407,8 +539,16 @@ def parse_address(text):
     # comma sat inside the street; half the street and unit errors in the
     # 2026-09-30 corrections were this one comma
     street = _fix_ordinals(re.sub(r"\s*,\s*", " ", re.sub(r"\s+", " ", sm.group(0))).strip(" ,."))
-    # a run of dashes printed between the number and the name ("1234 -- 12th")
-    street = re.sub(r"^(\d+)\s*-{2,}\s*", r"\1 ", street)
+    # a street that ends in "NO." (North, after the type word) keeps its
+    # period: the standardizer reads "NO." as N and leaves a bare "NO" as a
+    # word, so "1234 EXAMPLE AVE NO." stripped to "...AVE NO" never matched
+    # a typed "AVE N" (made-up line, 2026-11-30)
+    if re.search(r"\sNO\.$", sm.group(0).rstrip(" ,"), re.IGNORECASE):
+        street += "."
+    # a run of dashes printed between the number and the name ("1234 -- 12th"),
+    # or one en or em dash ("1234 — 56th", rules round 2)
+    street = re.sub(r"^(\d+)\s*(?:-{2,}|[–—]+)\s*", r"\1 ", street)
+    street = _QUOTED_LETTER_RE.sub(r"\1\2", street)
     unit = re.sub(r"\s*,\s*", " ", re.sub(r"\s+", " ", sm.group(3))).strip(" ,") if sm.group(3) else ""
     rest = t[sm.end():]
     city = state = zipc = ""
@@ -539,22 +679,95 @@ def looks_like_name_line(text):
 # ---------------------------------------------------------------------------
 
 
+#: words that mark a block as an attorney's: the whole set inside the block,
+#: and the two a notice paragraph never prints in what follows a labeled
+#: whole address (see `block_vetoed`)
+ATTORNEY_BLOCK_RE = re.compile(r"TELEPHONE\s+NO|WSBA|ATTORNEYS?\s+(AT\s+LAW|FOR)|LAW\s+OFFICE",
+                               re.IGNORECASE)
+_ATTORNEY_STRONG_RE = re.compile(r"TELEPHONE\s+NO|WSBA", re.IGNORECASE)
+
+
+def whole_address(text) -> bool:
+    """A street with a ZIP, or a street with a city and state, on one line."""
+    p = parse_address(text) if text else None
+    return bool(p and p["street"] and (p["zip"] or (p["city"] and p["state"])))
+
+
+def block_vetoed(block, tail) -> bool:
+    """Whether a labeled block is an attorney's.
+
+    `block` is the block's lines, `tail` the lines the walk would have
+    taken after a labeled whole address, which ends the block (rules round
+    2, 2026-11-30). Before that rule the tail was part of the block, and
+    when the notice paragraph under an "AT:" line was scrambled, its
+    attorney words skipped the whole block (10 documents in the masked
+    no-candidate report). The tail still vetoes on "WSBA" or "TELEPHONE
+    NO." on any line, and on the other attorney words on a short line (under
+    60 characters, the width of a signature block, where a notice
+    paragraph's lines run the page's width), so an "ADDRESS:" line in a
+    signature block with "Attorneys for Plaintiff" under it is still
+    skipped."""
+    if ATTORNEY_BLOCK_RE.search(" ".join(block)):
+        return True
+    return any(_ATTORNEY_STRONG_RE.search(x) or (len(x.strip()) < 60 and ATTORNEY_BLOCK_RE.search(x))
+               for x in tail)
+
+
+# A TO: label spoiled by OCR ("TO;", "A: —"): a word of one to three letters
+# and a colon or semicolon, behind up to two short junk tokens
+_SPOILED_TO_RE = re.compile(r"^\W*(?:\S{1,4}\s+){0,2}?[A-Za-z]{1,3}\s*[:;]\s+[–—-]?\s*")
+
+
+def names_above(p1, i) -> list[str]:
+    """Names for an "AT:" or "ADDRESS:" label reached without a TO: label.
+
+    When OCR spoils the TO: label ("TO; — PAT EXAMPLE and all other
+    occupants"), or prints it 90 characters or longer, the address label
+    starts the block alone and the names sit on the line or two above it
+    (rules round 2, 2026-11-30). Up to two lines are read upward, each
+    within a line's reach of the one below; the walk stops, with no names,
+    at a line holding three digits in a row, notice prose, a plaintiff or
+    attorney word, or another address label. The names are what follows a
+    TO-like label (spoiled or refused) on one of those lines; with no such
+    label within two lines, there are no names."""
+    taken, below = [], p1[i]
+    for k in range(i - 1, max(-1, i - 3), -1):
+        prev = p1[k]
+        t = prev.text.strip()
+        if below.y0 - prev.y1 > 0.055 or re.search(r"\d{3}", t) or PROSE_STOP_RE.search(t) \
+                or PLAINTIFF_SIDE_RE.search(t) or ADDRESS_LABEL_RE.match(t):
+            return []
+        lead = TO_ANCHOR_RE.match(t) or _SPOILED_TO_RE.match(t)
+        if lead:
+            joined = " ".join([t[lead.end():], *taken])
+            name = OCCUPANT_NOISE_RE.sub("", joined).strip(" ,;:–—-")
+            return [name] if re.search(r"[A-Za-z]{2}", name) else []
+        taken.insert(0, t)
+        below = prev
+    return []
+
+
 def extract_defendant_block(lines, pg=1):
     """Anchor A: the mid-page service block ('TO:' / 'TO DEFENDANT(S):',
-    the labeled 'ADDRESS:' variant). Returns (result, anchor_tag)."""
+    the labeled 'ADDRESS:' and 'AT:' variants). Returns (result, anchor_tag)."""
     p1 = [l for l in lines if l.page == pg]
     deferred = None
     for i, ln in enumerate(p1):
         t = ln.text.strip()
         is_to = bool(TO_ANCHOR_RE.match(t)) and len(t) < 90 and 0.15 < ln.y0 < 0.85
-        is_addr_label = bool(ADDRESS_LABEL_RE.match(t)) and 0.15 < ln.y0 < 0.90
+        is_addr_label = starts_address_block(t) and 0.15 < ln.y0 < 0.90
         if not (is_to or is_addr_label):
             continue
         # collect the anchored block: this line's remainder + following lines
-        block, names = [], []
+        block, names, rows = [], [], []
         first = TO_ANCHOR_RE.sub("", t) if is_to else ADDRESS_LABEL_RE.sub("", t)
+        # a labeled line that holds a whole address ends the block there
+        cut = None
         if first.strip():
             block.append(first.strip())
+            rows.append(i)
+            if is_addr_label and whole_address(first):
+                cut = len(block)
         j = i + 1
         last_y = ln.y1
         while j < len(p1):
@@ -562,13 +775,22 @@ def extract_defendant_block(lines, pg=1):
             if nxt.y0 - last_y > 0.055 or PROSE_STOP_RE.search(nxt.text):
                 break
             if ADDRESS_LABEL_RE.match(nxt.text):
-                block.append(ADDRESS_LABEL_RE.sub("", nxt.text).strip())
+                part = ADDRESS_LABEL_RE.sub("", nxt.text).strip()
+                block.append(part)
+                if cut is None and whole_address(part):
+                    cut = len(block)
             else:
                 block.append(nxt.text.strip())
+            rows.append(j)
             last_y = nxt.y1
             j += 1
             if len(block) > 8:
                 break
+        tail = []
+        if cut is not None:
+            block, tail, rows = block[:cut], block[cut:], rows[:cut]
+        if is_addr_label and not is_to and not _ADDRESS_WORD_RE.match(t):
+            names = names_above(p1, i)
         # split names from address inside the block. Before the address has
         # begun, any line WITHOUT a digit is a name or building line: the
         # address's first line always carries the house number, and the old
@@ -596,9 +818,7 @@ def extract_defendant_block(lines, pg=1):
             names = names[:1] + [n for n in names[1:] if not BUILDING_LINE_RE.search(n)]
         # an "ADDRESS:"/"TO:" label inside an attorney signature block is the
         # firm's address (Suite + TELEPHONE NO. + WSBA) — not the defendant's
-        block_text = " ".join(block)
-        if re.search(r"TELEPHONE\s+NO|WSBA|ATTORNEYS?\s+(AT\s+LAW|FOR)|LAW\s+OFFICE",
-                     block_text, re.IGNORECASE):
+        if block_vetoed(block, tail):
             continue
         # When the label's own line carries names AND the address ("TO THE
         # DEFENDANT(S): JOHN DOE; All Occupants ... 6200 EXAMPLE AVE S ..."),
@@ -620,7 +840,7 @@ def extract_defendant_block(lines, pg=1):
         for cand in (parsed, nosuffix):
             if cand:
                 cand["defendant_names"] = "; ".join(n for n in names if n)[:200]
-                used = p1[i:j]
+                used = p1[i:(rows[-1] + 1 if rows else i + 1)]
                 cand["block_conf"] = round(sum(l.conf for l in used) / len(used), 1)
                 tag = "to_block" if is_to else "address_label"
                 if cand is parsed:
@@ -639,9 +859,22 @@ def extract_defendant_premises(lines, pg=1):
     """Anchor B: prose '...PREMISES LOCATED AT 1234 Example Avenue South,
     Seattle, WA 98100.' anywhere on the page."""
     p1_text = "\n".join(l.text for l in lines if l.page == pg)
-    m = PREMISES_RE.search(p1_text)
-    if not m:
-        return None, None
+    for m in premises_sentences(p1_text):
+        parsed = _premises_reading(p1_text, m)
+        # a sentence found by PREMISES_MORE_RE counts only when the street
+        # read starts at the phrase: its house number is one of the first two
+        # numbers after it, so the wide retry cannot reach a later address
+        if parsed and m.re is PREMISES_MORE_RE:
+            house = parsed["street"].split()[0]
+            if house not in re.findall(r"\d+", m.group(1)[:40])[:2]:
+                parsed = None
+        if parsed:
+            return parsed, "premises_prose"
+    return None, None
+
+
+def _premises_reading(p1_text, m):
+    """The address of one premises sentence, or None."""
     parsed = parse_address(m.group(1))
     # a line wrap inside the sentence truncates the lazy capture before the
     # city/zip ("1234 115th St Ct E" / newline / "Puyallup, WA 98374").
@@ -658,7 +891,7 @@ def extract_defendant_premises(lines, pg=1):
                 p2["zip"] or
                 (p2["city"] and len(p2["address_raw"]) <= len(parsed["address_raw"]) + 45)):
             parsed = p2
-    return (parsed, "premises_prose") if parsed else (None, None)
+    return parsed
 
 
 def extract_defendant_stack(lines, pg=1):

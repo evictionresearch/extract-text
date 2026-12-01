@@ -522,3 +522,317 @@ def test_plaintiff_description_goes_whatever_its_capitals():
     # not a description: a second plaintiff, or a name that ends in a company word
     assert plaintiff_names_from_rows(["EXAMPLE PROPERTY LLC and SAMPLE HOLDINGS LLC,"]) \
         == ["EXAMPLE PROPERTY LLC", "SAMPLE HOLDINGS LLC"]
+
+
+# ---------------------------------------------------------------------------
+# parser faults from the masked development losses (rules round 1, 2026-11-30)
+# Every line is made up. Each fault is reproduced on a line whose typed and
+# read streets have the masked shapes the 2026-11-25 report counts.
+# ---------------------------------------------------------------------------
+
+
+def _strict(typed, line):
+    """Whether the rules' reading of a made-up line has the typed street."""
+    from extract_text import evaluate as ev
+
+    got = parse_address(line) or {}
+    reading = {"street": got.get("street", ""), "unit": got.get("unit", ""), "zip": got.get("zip", "")}
+    return ev.compare_address(ev.truth_key(typed), reading)["street"]
+
+
+def test_no_dot_ahead_of_the_name_is_north():
+    """'NO.' for North ahead of the name used to make the parser return
+    nothing at all: it was read as the name's first word, a stopword."""
+    got = parse_address("4817 NO. 123RD ST, Sampleton, WA 98100")
+    assert got["street"] == "4817 NO. 123RD ST" and got["city"] == "Sampleton"
+    assert _strict("4817 n 123rd st, Sampleton, WA 98100", "4817 NO. 123RD ST, Sampleton, WA 98100")
+    assert parse_address("4817 No. Example St. Apt 5")["unit"] == "Apt 5"
+
+
+def test_no_dot_ahead_of_the_name_stays_narrow():
+    """A bare 'NO' is a word and stays out; 'NO.' with nothing but a type
+    word after it is still a scramble; a dotted 'N.' reads as before."""
+    assert parse_address("4817 NO 123RD ST, Sampleton, WA 98100") is None
+    assert parse_address("4817 NO. ST, Sampleton, WA 98100") is None
+    assert parse_address("4817 N. 123RD ST, Sampleton, WA 98100")["street"] == "4817 N. 123RD ST"
+
+
+def test_no_dot_after_the_type_word_keeps_its_period():
+    """'AVE NO.' at the street's end lost its period, and the standardizer
+    reads a bare 'NO' as a word, so the strict street never matched."""
+    assert parse_address("4817 EXAMPLE AVE NO., Sampleton, WA 98100")["street"] == "4817 EXAMPLE AVE NO."
+    assert _strict("4817 example ave n, Sampleton, WA 98100", "4817 EXAMPLE AVE NO., Sampleton, WA 98100")
+    # unchanged: ahead of a unit number "NO." is "number", and a unit after it reads as before
+    assert parse_address("4817 EXAMPLE AVE. NO. # 9 Sampleton")["street"] == "4817 EXAMPLE AVE"
+    assert parse_address("4817 EXAMPLE AVE NO. APT 5, Sampleton")["street"] == "4817 EXAMPLE AVE NO. APT 5"
+
+
+@pytest.mark.parametrize("line", [
+    "123 4817 12TH AVENUE NE # 100, Sampleton, WA 98100",
+    "98100 4817 12TH AVENUE NE # 100, Sampleton, WA 98100",
+])
+def test_a_number_ahead_of_the_house_number_is_skipped(line):
+    """A three- or five-digit number printed ahead of a house number was
+    taken as the house, with the real house number put into the name."""
+    assert parse_address(line)["street"] == "4817 12TH AVENUE NE # 100"
+    assert _strict("4817 12th ave ne, Sampleton, WA 98100", line)
+
+
+@pytest.mark.parametrize("line, street", [
+    ("4817 5 MILE DR, Sampleton, WA 98100", "4817 5 MILE DR"),            # one-digit second number
+    ("4817 128 ST CT SW, Sampleton, WA 98100", "4817 128 ST CT SW"),      # numbered street, no ordinal
+    ("48170 123 AVE NE APT 5, Sampleton, WA 98100", "48170 123 AVE NE APT 5"),
+    ("18 4817 SAMPLE AVE SW, Sampleton, WA 98100", "4817 SAMPLE AVE SW"),  # the rail rule, unchanged
+])
+def test_a_number_ahead_keeps_readings_that_are_right(line, street):
+    assert parse_address(line)["street"] == street
+
+
+# ---------------------------------------------------------------------------
+# rules round 2 (2026-11-30), from the masked no-candidate report. Every line
+# is made up; each failed before the rule it tests (checked on the round 1
+# engine), and the negative tests hold what must still be refused.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("line, street, unit", [
+    ("4817 A STREET SE #B-123", "4817 A STREET SE #B-123", "#B-123"),
+    ("4817 A STREET SE, #B-123", "4817 A STREET SE #B-123", "#B-123"),
+    ("4817 A ST SE SPACE 12", "4817 A ST SE SPACE 12", "SPACE 12"),
+    ("4817 A Street SE, Sampleton, Washington 98100", "4817 A Street SE", ""),
+])
+def test_a_street_named_a(line, street, unit):
+    """'A' is a stopword, so a street named A was thrown away whole."""
+    got = parse_address(line)
+    assert got["street"] == street and got["unit"] == unit
+    assert _strict("4817 A St SE #B-123, Sampleton, WA 98100", line)
+
+
+@pytest.mark.parametrize("line", [
+    "ON MAY 5 A COURT WILL HEAR THE MATTER",     # a verb after the type word
+    "IN 2025 A COURT ORDERED THE SALE",
+    "4817 a street of homes",                    # lower case "a" is prose
+    "4817 A SAMPLE ST SE",                       # "A" not directly ahead of the type word
+    "4817 A ST",                                 # nothing after the type word: still refused
+])
+def test_a_street_named_a_stays_narrow(line):
+    assert parse_address(line) is None
+
+
+def test_the_typed_key_of_a_street_named_a_is_unchanged():
+    """Typed lines are split by the same parser. A typed 'A St' line was cut
+    at its first comma before the rule and is read by the pattern now; the
+    key comes out the same either way."""
+    from extract_text import evaluate as ev
+
+    key = ev.truth_key("4817 A St SE #B-123, Sampleton, WA 98100")
+    assert key["street"] == "4817 A ST SE" and key["house"] == "4817"
+
+
+@pytest.mark.parametrize("line, street, unit", [
+    ("101 “B” St. S.E. #C-12", "101 B St. S.E. #C-12", "#C-12"),
+    ("101 “B” St. S.E. #-", "101 B St. S.E. #-", "#-"),
+    # straight quotes were read before, with the quotes kept in the street
+    ('101 "B" STREET NE, #5', "101 B STREET NE #5", "#5"),
+])
+def test_a_quoted_one_letter_street(line, street, unit):
+    """The opening curly quote was not a name character, so the street was
+    refused; the quotes leave the street column, as standardizer form 2
+    drops them."""
+    got = parse_address(line)
+    assert got["street"] == street and got["unit"] == unit
+    direction = "SE" if "S.E." in line else "NE"
+    assert _strict(f"101 B St {direction}, Sampleton, WA 98100", line)
+
+
+def test_a_quoted_unit_keeps_its_quotes():
+    """Only a quoted letter right after the house number loses its quotes."""
+    assert 'unit "O"' in parse_address('1234 115th St Ct SW unit "O" Sampleton, Wa. 98100')["street"]
+
+
+@pytest.mark.parametrize("line, street", [
+    ("4817 56“ Avenue South", "4817 56TH Avenue South"),
+    ("4817 North 145® Street, Unit B-2", "4817 North 145TH Street Unit B-2"),
+    ('4817 North 5"¢ Street, Sampleton, WA 98100', "4817 North 5TH Street"),
+    # already read before round 2, kept
+    ('4817 56"" Avenue South', "4817 56TH Avenue South"),
+    ("4817 56%” Ave", "4817 56TH Ave"),
+])
+def test_more_ordinal_misreads(line, street):
+    assert parse_address(line)["street"] == street
+
+
+def test_a_house_number_glued_to_a_misread_street_number_stays_refused():
+    """'12345" St.' may be house 1234 on 5th or house 123 on 45th: no guess."""
+    assert parse_address('12345" St. S.E., Lot #123') is None
+
+
+@pytest.mark.parametrize("line, street", [
+    ("4817 — 56th Avenue South", "4817 56th Avenue South"),
+    ("123 —5th Avenue North", "123 5th Avenue North"),
+    ('4817 – 56" Avenue NE, Suite 100', "4817 56TH Avenue NE Suite 100"),
+])
+def test_a_dash_between_the_house_number_and_the_street(line, street):
+    assert parse_address(line)["street"] == street
+
+
+@pytest.mark.parametrize("line", [
+    "PAGE 2 — 4817 EXAMPLE AVE S, Sampleton, WA 98100",
+    "12 — 4817 EXAMPLE AVE S",
+])
+def test_a_dash_ahead_of_a_bare_number_is_no_separator(line):
+    """A number, a dash, and then the house number: the house is the second."""
+    assert parse_address(line)["street"] == "4817 EXAMPLE AVE S"
+
+
+def test_a_direction_glued_to_the_house_number():
+    got = parse_address("AT: 4817S. 200th Street, Sampleton, WA 98100")
+    assert got["street"] == "4817 S. 200th Street" and got["zip"] == "98100"
+    assert _strict("4817 S 200th St, Sampleton, WA 98100", "AT: 4817S. 200th Street, Sampleton, WA 98100")
+    assert parse_address("4817NE 12th Pl, Sampleton, WA 98100")["street"] == "4817 NE 12th Pl"
+
+
+@pytest.mark.parametrize("line", [
+    "4817B Example St, Sampleton, WA 98100",     # a lettered house number
+    "4817A Sample St, Sampleton, WA 98100",
+    "4817S Example St, Sampleton, WA 98100",     # S with no period and no numbered street
+])
+def test_a_lettered_house_number_is_left_as_before(line):
+    assert parse_address(line) is None
+
+
+def test_a_glued_letter_in_a_unit_is_left_alone():
+    got = parse_address("4817 EXAMPLE AVE APT 12E. Sampleton, WA 98100")
+    assert got["unit"] == "APT 12E"
+
+
+# the "AT:" label, on made-up pages
+
+
+def _page(rows):
+    words = []
+    for page, y, x, text in rows:
+        cx = x
+        for tok in text.split():
+            w = 0.006 * len(tok)
+            words.append(Word(page, cx, y, cx + w, y + 0.012, tok))
+            cx += w + 0.004
+    return cluster_lines(strip_line_number_rail(words))
+
+
+_SCRAMBLED = "-you -Your and plaintiff your is notice an of the lawsuit attorney for the court to evict you and your"
+
+
+def test_an_at_label_starts_a_block_when_the_to_label_is_spoiled():
+    from extract_text.deterministic.summons import extract_defendant_block
+
+    lines = _page([(1, 0.30, 0.1, "TO; — PAT EXAMPLE and all other occupants"),
+                   (1, 0.32, 0.1, "AT: 4817 Example Ave S, Apt. 5, Sampleton, Washington, 98100"),
+                   (1, 0.34, 0.1, "THIS IS NOTICE of a lawsuit to evict you.")])
+    got, tag = extract_defendant_block(lines, 1)
+    assert tag == "address_label" and got["street"] == "4817 Example Ave S Apt. 5"
+    assert got["zip"] == "98100" and got["defendant_names"] == "PAT EXAMPLE"
+
+
+def test_an_at_label_under_a_long_to_label_takes_the_names_above():
+    from extract_text.deterministic.summons import extract_defendant_block
+
+    lines = _page([(1, 0.30, 0.1, "TO: — PAT EXAMPLE, LEE EXAMPLE, ROBIN EXAMPLE d/b/a EXAMPLE SAMPLE CO, "
+                                  "SAMPLE EXAMPLE and all"),
+                   (1, 0.32, 0.1, "other occupants"),
+                   (1, 0.34, 0.1, "AT: 48170 Example Avenue South, Sampleton, Washington, 98100"),
+                   (1, 0.36, 0.1, "THIS IS NOTICE of a lawsuit to evict you.")])
+    got, tag = extract_defendant_block(lines, 1)
+    assert tag == "address_label" and got["street"] == "48170 Example Avenue South"
+    assert got["defendant_names"].startswith("PAT EXAMPLE, LEE EXAMPLE") and "occupants" not in got["defendant_names"]
+
+
+def test_an_at_label_with_no_label_above_has_no_names():
+    from extract_text.deterministic.summons import extract_defendant_block
+
+    lines = _page([(1, 0.30, 0.1, "Attorney for Plaintiff"),
+                   (1, 0.32, 0.1, "AT: 4817 Example Ave S, Sampleton, WA 98100"),
+                   (1, 0.34, 0.1, "This is notice of a lawsuit")])
+    got, _ = extract_defendant_block(lines, 1)
+    assert got["street"] == "4817 Example Ave S" and got["defendant_names"] == ""
+
+
+def test_a_labeled_whole_address_ends_the_block_before_scrambled_prose():
+    """The scrambled notice paragraph under it held attorney words, and the
+    whole block, address and all, was skipped as an attorney's."""
+    from extract_text.deterministic.summons import extract_defendant_block
+
+    lines = _page([(1, 0.30, 0.1, "TO: PAT EXAMPLE"),
+                   (1, 0.32, 0.1, "AT: 4817 Example Ave NE, Unit B-2, Sampleton, WA 98100."),
+                   (1, 0.34, 0.1, _SCRAMBLED),
+                   (1, 0.36, 0.1, _SCRAMBLED)])
+    got, tag = extract_defendant_block(lines, 1)
+    assert tag == "to_block" and got["street"] == "4817 Example Ave NE Unit B-2"
+    # the label is no longer taken for a name ("PAT EXAMPLE; AT" before)
+    assert got["defendant_names"] == "PAT EXAMPLE"
+
+
+@pytest.mark.parametrize("rows", [
+    # a signature block: the attorney words on a short line under the label
+    [(1, 0.50, 0.5, "EXAMPLE LAW GROUP PLLC"),
+     (1, 0.52, 0.5, "ADDRESS: 100 MAIN ST STE 200, SAMPLETON, WA 98100"),
+     (1, 0.54, 0.5, "Attorneys for Plaintiff")],
+    [(1, 0.50, 0.5, "EXAMPLE LAW GROUP PLLC"),
+     (1, 0.52, 0.5, "AT: 100 MAIN ST STE 200, SAMPLETON, WA 98100"),
+     (1, 0.54, 0.5, "(206) 555-0100 WSBA 99999")],
+    # "OCCUPANTS AT" with no colon is not a label
+    [(1, 0.30, 0.1, "PAT EXAMPLE and ALL"),
+     (1, 0.32, 0.1, "OTHER OCCUPANTS AT 4817 SE 12th Street. Sampleton WA 98100"),
+     (1, 0.34, 0.1, "This is notice of a lawsuit")],
+    # "at:" in prose, in lower case, is not a label
+    [(1, 0.30, 0.1, "located at: 4817 Example Ave S, Sampleton, WA 98100")],
+    # "AT:" ahead of a time starts nothing
+    [(1, 0.30, 0.1, "DATE AT: 9:30 A.M."),
+     (1, 0.32, 0.1, "4817 EXAMPLE AVE S"),
+     (1, 0.34, 0.1, "SAMPLETON, WA 98100")],
+])
+def test_what_the_at_label_does_not_take(rows):
+    from extract_text.deterministic.summons import extract_defendant_block
+
+    assert extract_defendant_block(_page(rows), 1) == (None, None)
+
+
+# the premises sentence in other words
+
+
+@pytest.mark.parametrize("rows, street", [
+    (["you are unlawfully detaining certain premises (“Premises”) located at: 4817 Example St.,",
+      "#B12, Sampleton, WA 98100, and the plaintiff is entitled to possession of the Premises."],
+     "4817 Example St"),
+    (["Plaintiff rented to defendants the premises commonly known as 4817 S.E. 12TH ST. #5, Sample",
+      "Ville, WA. 98100 and defendants are tenants at a monthly rent of $900.00 per month."],
+     "4817 S.E. 12TH ST. #5"),
+    (["the premises at 4817 Example Ave S, Sampleton, WA 98100."], "4817 Example Ave S"),
+    (["you are unlawfully detaining premises (the “Premises”) in Sample County, Washington, "
+      "located at 4817 Example Ave, Unit 5, Sampleton, WA 98100. The"], "4817 Example Ave Unit 5"),
+    (["real property located in Sample County, Washington, commonly known as 4817 Example Ave SE, Sampleton,",
+      "WA 98100 (the “Premises”)."], "4817 Example Ave SE"),
+])
+def test_premises_sentences_in_other_words(rows, street):
+    from extract_text.deterministic.summons import extract_defendant_premises
+
+    got, tag = extract_defendant_premises(_page([(1, 0.30 + 0.02 * i, 0.1, t) for i, t in enumerate(rows)]), 1)
+    assert tag == "premises_prose" and got["street"] == street
+
+
+@pytest.mark.parametrize("rows", [
+    # "premises at" with no house number after it
+    ["all occupants of the premises at the time of service. Your answer must be delivered to "
+     "100 MAIN ST, Sampleton, WA 98100"],
+    # an attorney's office named between "premises" and the phrase
+    ["possession of the premises and the attorney office known as 100 MAIN ST, Sampleton, WA 98100"],
+    # "commonly known as" with neither "premises" nor "located in" ahead of it
+    ["commonly known as 4817 Example Ave, Sampleton, WA 98100"],
+    # the sentence ends between "premises" and the phrase
+    ["return of the premises. Plaintiff's office is located at 100 MAIN ST, Sampleton, WA 98100"],
+])
+def test_premises_sentences_that_are_not_taken(rows):
+    from extract_text.deterministic.summons import extract_defendant_premises
+
+    assert extract_defendant_premises(_page([(1, 0.30 + 0.02 * i, 0.1, t) for i, t in enumerate(rows)]), 1) \
+        == (None, None)

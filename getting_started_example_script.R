@@ -118,6 +118,8 @@ res %>%
 # again picks up where you left off. GRADING.md says what belongs in each
 # field.
 review_documents(res, correct = TRUE, n = n_sample, draw = "random")
+# When you change an address, the page asks what went wrong. Pick one from
+# the list if you can tell.
 
 # One row per field: how many you checked, and how many the engine got right
 score <- score_documents(res)
@@ -128,6 +130,10 @@ score
 score %>%
   mutate(pct_right = round(100 * right_random / checked_random)) %>%
   select(field, checked_random, right_random, pct_right)
+
+# Where the addresses went wrong: which parts differed, and the reasons you
+# picked. Counts and masked shapes only, with no name or address in it.
+address_misses(res)
 
 # --------------------------------------------------------------------------
 # Step 6. Teach the engine your forms (optional, no code)

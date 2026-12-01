@@ -113,8 +113,13 @@ UNIT = (
 # compound tail the street truncates at "St" and the court and direction are
 # lost. The compound list is tight (court/place/circle) because the common
 # suffixes would eat the following city ("TERRACE SPRINGFIELD").
+# "NO." ahead of the street name is North ("1234 NO. 123RD ST"). It is not
+# in DIRECTION, so before 2026-11-30 it was read as the first word of the
+# name, and the stopword test below then threw the whole address away: the
+# parser returned nothing (found on a made-up line, 2026-11-25). Only the
+# dotted form counts; a bare "NO" is also a word.
 STREET_RE = re.compile(
-    rf"\b(\d{{1,6}})\.?[\s-]+((?:{DIRECTION}\.?\s+)?[\w'\"’”.\-%°™]+(?:\s+[\w'\"’”.\-%°™]+){{0,4}}?"
+    rf"\b(\d{{1,6}})\.?[\s-]+((?:(?:{DIRECTION}\.?|NO\.)\s+)?[\w'\"’”.\-%°™]+(?:\s+[\w'\"’”.\-%°™]+){{0,4}}?"
     rf"\s+{STREET_SUFFIX}\.?(?:\s+(?:CT|COURT|PL|PLACE|CIR|CIRCLE)\.?)?"
     rf"(?:\s+(?:{DIRECTION}|NO\.(?!\s*[#\d]))\.?(?!\w))?)((?:\s+|\s*,\s*){UNIT})?",
     re.IGNORECASE,
@@ -246,7 +251,12 @@ def _first_street_match(t):
     """First STREET_RE hit whose street name doesn't lead with a stopword
     (stopword-led matches are OCR scrambles, e.g. "98387 the enter court")."""
     for m in STREET_RE.finditer(t):
-        if m.group(2).split()[0].rstrip(".").lower() in STREET_STOPWORDS:
+        toks = m.group(2).split()
+        # a leading "NO." is North when a name and a type word follow it
+        # ("NO. 123RD ST"); "NO. ST" alone is still a scramble
+        if toks[0].upper() == "NO." and len(toks) >= 3:
+            toks = toks[1:]
+        if toks[0].rstrip(".").lower() in STREET_STOPWORDS:
             continue
         return m
     return None
@@ -272,20 +282,35 @@ def _skip_rail_house_number(t, sm):
     correctly, but changed which block the extractor selected on one filing in
     250, once swapping a correct defendant address for the plaintiff
     attorney's. Fixing it at parse time cannot move a block boundary.
+
+    Other numbers printed ahead of the house number get the same treatment
+    on narrower terms (2026-11-30): "123 4567 12TH AVENUE NE" was read as
+    house 123 on the street "4567 12TH AVENUE NE", a shape the masked
+    development losses of 2026-11-25 show about 10 times (a three- or
+    five-digit number ahead of a four- or five-digit house). Outside rail
+    range the second number must have three digits or more, so "1234 5
+    MILE DR" keeps its house, and the street it starts must not open with
+    a type word, so a numbered street printed without its ordinal ("1234
+    128 ST CT SW") is never cut down to "128 ST CT SW".
     """
     if sm is None:
         return sm
     house = sm.group(1)
-    if not (len(house) <= 2 and 1 <= int(house) <= 28):
-        return sm
+    rail = len(house) <= 2 and 1 <= int(house) <= 28
     after = sm.start(1) + len(house)
-    if not re.match(r"\s+\d{1,6}\s", t[after:]):
+    second = re.match(r"\s+(\d{1,6})\s", t[after:])
+    if not second or (not rail and len(second.group(1)) < 3):
         return sm
     alt = _first_street_match(t[after:])
     if alt is None or alt.start() > 2:
         return sm
+    if not rail and _TYPE_WORD_RE.fullmatch(alt.group(2).split()[0]):
+        return sm
     shifted = STREET_RE.search(t, after)
     return shifted if shifted is not None else sm
+
+
+_TYPE_WORD_RE = re.compile(rf"{STREET_SUFFIX}\.?", re.IGNORECASE)
 
 
 # Words that end up in front of "WA"/"Washington" without being a city.
@@ -407,6 +432,12 @@ def parse_address(text):
     # comma sat inside the street; half the street and unit errors in the
     # 2026-09-30 corrections were this one comma
     street = _fix_ordinals(re.sub(r"\s*,\s*", " ", re.sub(r"\s+", " ", sm.group(0))).strip(" ,."))
+    # a street that ends in "NO." (North, after the type word) keeps its
+    # period: the standardizer reads "NO." as N and leaves a bare "NO" as a
+    # word, so "1234 EXAMPLE AVE NO." stripped to "...AVE NO" never matched
+    # a typed "AVE N" (made-up line, 2026-11-30)
+    if re.search(r"\sNO\.$", sm.group(0).rstrip(" ,"), re.IGNORECASE):
+        street += "."
     # a run of dashes printed between the number and the name ("1234 -- 12th")
     street = re.sub(r"^(\d+)\s*-{2,}\s*", r"\1 ", street)
     unit = re.sub(r"\s*,\s*", " ", re.sub(r"\s+", " ", sm.group(3))).strip(" ,") if sm.group(3) else ""

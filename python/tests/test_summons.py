@@ -522,3 +522,67 @@ def test_plaintiff_description_goes_whatever_its_capitals():
     # not a description: a second plaintiff, or a name that ends in a company word
     assert plaintiff_names_from_rows(["EXAMPLE PROPERTY LLC and SAMPLE HOLDINGS LLC,"]) \
         == ["EXAMPLE PROPERTY LLC", "SAMPLE HOLDINGS LLC"]
+
+
+# ---------------------------------------------------------------------------
+# parser faults from the masked development losses (rules round 1, 2026-11-30)
+# Every line is made up. Each fault is reproduced on a line whose typed and
+# read streets have the masked shapes the 2026-11-25 report counts.
+# ---------------------------------------------------------------------------
+
+
+def _strict(typed, line):
+    """Whether the rules' reading of a made-up line has the typed street."""
+    from extract_text import evaluate as ev
+
+    got = parse_address(line) or {}
+    reading = {"street": got.get("street", ""), "unit": got.get("unit", ""), "zip": got.get("zip", "")}
+    return ev.compare_address(ev.truth_key(typed), reading)["street"]
+
+
+def test_no_dot_ahead_of_the_name_is_north():
+    """'NO.' for North ahead of the name used to make the parser return
+    nothing at all: it was read as the name's first word, a stopword."""
+    got = parse_address("4817 NO. 123RD ST, Sampleton, WA 98100")
+    assert got["street"] == "4817 NO. 123RD ST" and got["city"] == "Sampleton"
+    assert _strict("4817 n 123rd st, Sampleton, WA 98100", "4817 NO. 123RD ST, Sampleton, WA 98100")
+    assert parse_address("4817 No. Example St. Apt 5")["unit"] == "Apt 5"
+
+
+def test_no_dot_ahead_of_the_name_stays_narrow():
+    """A bare 'NO' is a word and stays out; 'NO.' with nothing but a type
+    word after it is still a scramble; a dotted 'N.' reads as before."""
+    assert parse_address("4817 NO 123RD ST, Sampleton, WA 98100") is None
+    assert parse_address("4817 NO. ST, Sampleton, WA 98100") is None
+    assert parse_address("4817 N. 123RD ST, Sampleton, WA 98100")["street"] == "4817 N. 123RD ST"
+
+
+def test_no_dot_after_the_type_word_keeps_its_period():
+    """'AVE NO.' at the street's end lost its period, and the standardizer
+    reads a bare 'NO' as a word, so the strict street never matched."""
+    assert parse_address("4817 EXAMPLE AVE NO., Sampleton, WA 98100")["street"] == "4817 EXAMPLE AVE NO."
+    assert _strict("4817 example ave n, Sampleton, WA 98100", "4817 EXAMPLE AVE NO., Sampleton, WA 98100")
+    # unchanged: ahead of a unit number "NO." is "number", and a unit after it reads as before
+    assert parse_address("4817 EXAMPLE AVE. NO. # 9 Sampleton")["street"] == "4817 EXAMPLE AVE"
+    assert parse_address("4817 EXAMPLE AVE NO. APT 5, Sampleton")["street"] == "4817 EXAMPLE AVE NO. APT 5"
+
+
+@pytest.mark.parametrize("line", [
+    "123 4817 12TH AVENUE NE # 100, Sampleton, WA 98100",
+    "98100 4817 12TH AVENUE NE # 100, Sampleton, WA 98100",
+])
+def test_a_number_ahead_of_the_house_number_is_skipped(line):
+    """A three- or five-digit number printed ahead of a house number was
+    taken as the house, with the real house number put into the name."""
+    assert parse_address(line)["street"] == "4817 12TH AVENUE NE # 100"
+    assert _strict("4817 12th ave ne, Sampleton, WA 98100", line)
+
+
+@pytest.mark.parametrize("line, street", [
+    ("4817 5 MILE DR, Sampleton, WA 98100", "4817 5 MILE DR"),            # one-digit second number
+    ("4817 128 ST CT SW, Sampleton, WA 98100", "4817 128 ST CT SW"),      # numbered street, no ordinal
+    ("48170 123 AVE NE APT 5, Sampleton, WA 98100", "48170 123 AVE NE APT 5"),
+    ("18 4817 SAMPLE AVE SW, Sampleton, WA 98100", "4817 SAMPLE AVE SW"),  # the rail rule, unchanged
+])
+def test_a_number_ahead_keeps_readings_that_are_right(line, street):
+    assert parse_address(line)["street"] == street

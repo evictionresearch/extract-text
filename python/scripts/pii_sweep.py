@@ -153,6 +153,14 @@ SYNTHETIC_WHITELIST = [
     "25-2-00010-0",
     "25-2-00011-0",
     "25-2-00012-0",
+    # rules round 1 (2026-11-30): made-up lines for the parser-fault tests in
+    # test_summons.py and the made-up pages of test_no_candidate_check.py
+    "4817 EXAMPLE AVE",
+    "4817 12TH AVE",            # also "123 4817 12TH AVENUE", a number ahead of the house
+    "4817 SAMPLE AVE",          # also "18 4817 SAMPLE AVE", the rail rule kept
+    "48170 123 AVE",            # a numbered street printed without its ordinal
+    "9999 Aaaaaaa Ave",         # a masked shape, not an address
+    "9 Aa AVE",                 # a masked shape by words
 ]
 
 # Skipped paths: this script, the two rule files whose job is to hold the

@@ -207,3 +207,59 @@ def standardize_address(street: str | None, unit: str | None = None, city: str |
     line = " ".join(p for p in (street_std, unit_std) if p)
     return {"house_number": house, "street_std": street_std, "unit_std": unit_std,
             "address_std": f"{line}, {tail}" if tail else line}
+
+
+#: the parts of an address that `address_parts` names, in the order they
+#: are printed
+ADDRESS_PARTS = ("house_number", "direction", "street_name", "street_type", "unit", "city", "zip")
+
+
+def _street_words(words: list[str], directions, suffixes) -> dict:
+    """Street words after the house number as direction, name, and type,
+    by the positions `standardize_address` gives them: a direction after
+    the type, the type last, a direction ahead of a name of its own."""
+    words = list(words)
+    pre = post = kind = ""
+    if len(words) > 2 and words[-1] in directions and words[-2] in suffixes:
+        post, words = words[-1], words[:-1]
+    if len(words) > 1 and words[-1] in suffixes:
+        kind, words = words[-1], words[:-1]
+    if len(words) > 1 and words[0] in directions:
+        pre, words = words[0], words[1:]
+    return {"direction": " / ".join((pre, post)) if pre or post else "",
+            "street_name": " ".join(words), "street_type": kind}
+
+
+def address_parts(street: str | None, unit: str | None = None, city: str | None = None,
+                  zip_code: str | None = None, form: int | None = None) -> dict:
+    """An address in the parts of `ADDRESS_PARTS`, twice: `printed`, as
+    written (upper case, without periods, commas, or extra spaces), and
+    `standard`, from `standardize_address`. Two addresses whose printed
+    parts differ and whose standard parts agree differ in form only ("ST"
+    and "STREET"). The split follows the standardizer's own positions, so
+    it adds no rule of its own about what an address is."""
+    std = standardize_address(street, unit, form=form)
+    house = std["house_number"]
+    words = std["street_std"].split()[len(house.split()):]
+    standard = {"house_number": house,
+                **_street_words(words, set(DIRECTIONALS.values()), set(SUFFIXES.values())),
+                "unit": std["unit_std"],
+                "city": " ".join(re.sub(r"[^\w\s]", " ", (city or "").upper()).split()),
+                "zip": re.sub(r"\D", "", zip_code or "")[:5]}
+
+    toks = _tokens(street, 1)
+    cut = _unit_start(toks)
+    body, unit_toks = toks[:cut], toks[cut:] or _tokens(unit, 1)
+    printed_house = ""
+    if body and (m := _HOUSE.match(body[0])):
+        printed_house = m.group(1)
+        body = ([m.group(2)] if m.group(2) else []) + body[1:]
+        if body and _FRACTION.match(body[0]):
+            printed_house, body = f"{printed_house} {body[0]}", body[1:]
+    loose = {*DIRECTIONALS, *_LOOSE_DIRECTIONALS, "NO"}
+    printed = {"house_number": printed_house,
+               **_street_words(body, loose, set(SUFFIXES)),
+               "unit": " ".join(unit_toks),
+               "city": " ".join((city or "").upper().replace(".", "").replace(",", " ").split()),
+               "zip": (zip_code or "").strip()}
+    return {"printed": printed, "standard": standard}

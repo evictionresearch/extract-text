@@ -8,6 +8,7 @@ Five subcommands cover the whole workflow:
     extract-text review --out RESULTS       build the human review page
     extract-text review --out RESULTS --serve   review and save corrections
     extract-text score --out RESULTS        score the engines against the corrections
+    extract-text misses --out RESULTS       where the addresses went wrong, in counts and shapes
     extract-text agree --out RESULTS FILE   how often graders agree, and merging their answers
     extract-text import --out RESULTS FILE  answers downloaded from the graders' page, as corrections
     extract-text templates learn --out RESULTS   form templates from the graded documents' boxes
@@ -178,6 +179,20 @@ def cmd_score(args):
         Path(args.save).parent.mkdir(parents=True, exist_ok=True)
         Path(args.save).write_text(text + "\n")
         print(f"Report saved to {args.save}", file=sys.stderr)
+    return 0
+
+
+def cmd_misses(args):
+    from .misses import report
+
+    try:
+        text = report(args.out, top=args.top, notes=args.notes)
+    except LookupError as e:
+        raise SystemExit(str(e))
+    print(text)
+    if args.save:
+        Path(args.save).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.save).write_text(text + "\n")
     return 0
 
 
@@ -423,6 +438,19 @@ def main(argv=None):
     a.add_argument("--save", default=None, metavar="FILE",
                    help="also write the report to FILE (it holds no record values)")
     a.set_defaults(fn=cmd_score)
+
+    a = sub.add_parser("misses", help="where the engine's addresses went wrong: which parts, "
+                                      "why, and masked shapes, in counts only")
+    a.add_argument("--out", required=True, help="the scan's output directory")
+    a.add_argument("--top", type=int, default=15, metavar="N",
+                   help="how many of the commonest masked shapes to show for each kind (default 15)")
+    a.add_argument("--save", default=None, metavar="FILE",
+                   help="also write the report to FILE (it holds no record values and no notes)")
+    a.add_argument("--notes", default=None, metavar="FILE",
+                   help="write the graders' notes on the address to FILE, one per line with the "
+                        "document number and reason; they are never in the report. Keep FILE "
+                        "with the court documents: a note is typed by a person and may hold a value")
+    a.set_defaults(fn=cmd_misses)
 
     a = sub.add_parser("agree", help="how often graders agree on the documents they shared")
     a.add_argument("--out", required=True, help="the scan's output directory")

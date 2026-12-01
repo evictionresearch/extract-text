@@ -157,6 +157,18 @@ SYNTHETIC_WHITELIST = [
     "25-2-00010-0",
     "25-2-00011-0",
     "25-2-00012-0",
+    # Masked shapes (every letter A or a, every digit 9) in the misses
+    # report's example in docs/manual.md and in its tests; a shape holds no
+    # value. And two invented probes of the mask's rule for a listed word
+    # ahead of a street type (python/tests/test_review_reasons.py).
+    "9999 AAAAAAA AVE",
+    "9999-AAAAAAA AVE",
+    "9999 AAAAAA AVE",
+    "9999 AAAA AVE",
+    "Aaaaaaa, WA 99999",
+    "Aaaaaa Aaa, WA 99999",
+    "1234 COURT ST",
+    "1234 N. AVE",
 ]
 
 # Skipped paths: this script, the two rule files whose job is to hold the

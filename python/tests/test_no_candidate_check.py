@@ -114,6 +114,39 @@ def test_masks_show_form_words_only(monkeypatch):
     assert not {"WEST", "WASHINGTON", "KING", "LANE", "WAY", "COURT", "PLACE"} & mod.FORM_WORDS
 
 
+def test_a_form_word_ahead_of_a_type_word_is_masked(monkeypatch):
+    """A form word can be a street's own name; the round 1 report showed one
+    as printed (2026-11-30). Ahead of a type word it is masked."""
+    mod = _script(monkeypatch)
+    assert mod.mask_line("AT: 4817 County St, Sampleton, WA 98100") == "AT: 9999 Aaaaaa St, Aaaaaaaaa, WA 99999"
+    assert mod.mask_line("4817 COUNTY RD. 12") == "9999 AAAAAA RD. 99"
+    assert mod.word_line("4817 County St") == "9 Aa St"
+    # elsewhere the form words show as before
+    assert mod.mask_line("STATE OF WASHINGTON") == "STATE OF AAAAAAAAAA"
+
+
+def test_the_round_2_gates(monkeypatch):
+    mod = _script(monkeypatch)
+    truth = ev.truth_key("4817 Example Ave S, Sampleton, WA 98100")
+
+    def gate(rows, text):
+        lines = _doc(rows).lines
+        line = next(ln for ln in lines if ln.text == text)
+        return mod.block_gate(lines, line, truth)[0]
+
+    # the AT: label builds the street the spoiled TO: label did not reach
+    assert gate(PAGES["spoiled TO label, AT label"], "AT: 4817 EXAMPLE AVE S, SAMPLETON, WA 98100") == mod.BUILT
+    # a street printed after a labeled whole address is outside the block
+    rows = [(1, 0.30, 0.20, "TO: PAT EXEMPLAR"),
+            (1, 0.32, 0.20, "AT: 8135 SPECIMEN DR, SAMPLETON, WA 98100"),
+            (1, 0.34, 0.20, "4817 EXAMPLE AVE S")]
+    assert gate(rows, "4817 EXAMPLE AVE S") == mod.T_CUT
+    # the premises gate knows the new sentences
+    rows = [(1, 0.40, 0.20, "the premises commonly known as 4817 EXAMPLE AVE S, SAMPLETON, WA 98100.")]
+    lines = _doc(rows).lines
+    assert mod.premises_gate(lines, lines[0], truth, "4817 Example Ave S") == mod.BUILT
+
+
 def test_the_test_part_is_refused(monkeypatch):
     mod = _script(monkeypatch)
     with pytest.raises(SystemExit, match="dev part only"):
@@ -179,6 +212,20 @@ PAGES = {
         (1, 0.32, 0.20, "Sampleton, WA 98100"),
         (1, 0.50, 0.20, "8135 SPECIMEN DR"),
         (1, 0.52, 0.20, "SAMPLETON, WA 98100")],
+    # rules round 2 (2026-11-30): the "AT:" label and the block that ends at
+    # a labeled whole address
+    "spoiled TO label, AT label": [
+        (1, 0.30, 0.20, "TO; PAT EXEMPLAR and all other occupants"),
+        (1, 0.32, 0.20, "AT: 4817 EXAMPLE AVE S, SAMPLETON, WA 98100"),
+        (1, 0.34, 0.20, "THIS IS NOTICE of a lawsuit")],
+    "TO label, AT whole address, scrambled prose": [
+        (1, 0.30, 0.20, "TO: PAT EXEMPLAR"),
+        (1, 0.32, 0.20, "AT: 4817 EXAMPLE AVE S, SAMPLETON, WA 98100"),
+        (1, 0.34, 0.20, "your is notice an of the lawsuit attorney for the court to evict you and your")],
+    "AT ahead of a time": [
+        (1, 0.30, 0.20, "DATE AT: 9:30 A.M."),
+        (1, 0.32, 0.20, "8135 SPECIMEN DR"),
+        (1, 0.34, 0.20, "SAMPLETON, WA 98100")],
 }
 
 

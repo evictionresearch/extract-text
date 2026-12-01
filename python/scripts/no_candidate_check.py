@@ -27,7 +27,9 @@ What it prints, in counts:
 3. masked shapes of the line and of the two lines above and below it,
    letters as A or a and digits as 9. A word is shown as printed only when
    it is in FORM_WORDS below, a fixed list of court-form words written
-   from the engine's own anchor patterns, never taken from a document
+   from the engine's own anchor patterns, never taken from a document, and
+   is not directly ahead of a street type word, where it may be a street's
+   own name ("COUNTY ST"; masked since 2026-11-30)
 
 OUT is the head-to-head's folder in governed storage. Nothing printed is a
 name, an address, a case number, or a file name.
@@ -98,6 +100,7 @@ T_BELOW = "TO: block: the line sits above the label"
 T_GAP = "TO: block: the block stopped at a gap before the line"
 T_PROSE = "TO: block: the block stopped at notice prose before the line"
 T_LIMIT = "TO: block: the line is past the block's nine-line limit"
+T_CUT = "TO: block: the block ended at a labeled line holding a whole address, before the line"
 T_VETO = "TO: block: the block holds attorney words and is skipped"
 T_NAMES = "TO: block: the line was taken as a name line"
 T_FIRST = "TO: block: an earlier labeled block on the page gave an address first"
@@ -117,7 +120,7 @@ K_NONE = "stack: the street and city lines do not parse"
 K_OTHER = "stack: the street and city lines read another street"
 K_FIRST = "stack: an earlier stack on the page gave an address first"
 K_DEFERRED = "stack: read only without a type word, and outranked on the page"
-M_NONE = "premises: no 'premises located at' sentence on the page"
+M_NONE = "premises: no premises sentence on the page (PREMISES_RE or PREMISES_MORE_RE)"
 M_ELSEWHERE = "premises: the sentence does not hold the street"
 M_OTHER = "premises: the sentence reads another street, or none"
 C_NONE = "caption: no 'vs.' line in the left half"
@@ -132,25 +135,34 @@ ANCHOR_NAMES = ("TO: block", "premises", "stack", "caption")
 
 _TYPE_WORD_RE = re.compile(rf"(?<!\w){rules.STREET_SUFFIX}\.?(?!\w)", re.IGNORECASE)
 _HOUSE_RE = re.compile(r"(?<![\w-])\d{1,6}(?:-?[A-Za-z])?(?![\w])")
-_ATTORNEY_WORDS_RE = re.compile(r"TELEPHONE\s+NO|WSBA|ATTORNEYS?\s+(AT\s+LAW|FOR)|LAW\s+OFFICE",
-                                re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
 # masks
 
 
-def _shown(token: str) -> bool:
+def _shown(token: str, after: str = "") -> bool:
+    """Whether a token is shown as printed: a form word, unless the next
+    token is a street type word. A form word can be a street's own name
+    ("COUNTY ST"), and the round 1 report showed one that way (2026-11-30);
+    a form word directly ahead of a type word is masked like any other."""
     letters = re.sub(r"[^A-Za-z]", "", token)
-    return bool(letters) and not re.search(r"\d", token) and letters.upper() in FORM_WORDS
+    if not letters or re.search(r"\d", token) or letters.upper() not in FORM_WORDS:
+        return False
+    return not rules._TYPE_WORD_RE.fullmatch(after.strip(",;:()"))
+
+
+def _pairs(text: str):
+    toks = (text or "").split()
+    return zip(toks, [*toks[1:], ""])
 
 
 def mask_line(text: str) -> str:
     """A line's shape, letter by letter: a form word as printed, every other
     letter A or a, every digit 9, punctuation kept. Long lines are cut."""
     out = []
-    for tok in (text or "").split():
-        if _shown(tok):
+    for tok, after in _pairs(text):
+        if _shown(tok, after):
             out.append(tok)
         else:
             out.append(re.sub(r"[0-9]", "9", re.sub(r"[A-Z]", "A", re.sub(r"[a-z]", "a", tok))))
@@ -161,7 +173,7 @@ def mask_line(text: str) -> str:
 def word_line(text: str) -> str:
     """A coarser shape (`evaluate.word_shape`), each run of letters or
     digits one mark, with the form words as printed."""
-    out = [tok if _shown(tok) else ev.word_shape(tok) for tok in (text or "").split()]
+    out = [tok if _shown(tok, after) else ev.word_shape(tok) for tok, after in _pairs(text)]
     shaped = " ".join(out)
     return shaped if len(shaped) <= SHAPE_WIDTH else shaped[:SHAPE_WIDTH - 1] + "…"
 
@@ -246,7 +258,7 @@ def _label(ln) -> tuple[bool, bool, bool]:
     t = ln.text.strip()
     to_like = bool(rules.TO_ANCHOR_RE.match(t))
     is_to = to_like and len(t) < 90 and 0.15 < ln.y0 < 0.85
-    is_addr = bool(rules.ADDRESS_LABEL_RE.match(t)) and 0.15 < ln.y0 < 0.90
+    is_addr = rules.starts_address_block(t) and 0.15 < ln.y0 < 0.90
     return is_to, is_addr, to_like and not (is_to or is_addr)
 
 
@@ -264,9 +276,13 @@ def walk_blocks(lines, pg: int) -> list[dict]:
         t = ln.text.strip()
         block, names, rows = [], [], []
         first = rules.TO_ANCHOR_RE.sub("", t) if is_to else rules.ADDRESS_LABEL_RE.sub("", t)
+        # a labeled line that holds a whole address ends the block (round 2)
+        cut = None
         if first.strip():
             block.append(first.strip())
             rows.append(i)
+            if is_addr and rules.whole_address(first):
+                cut = len(block)
         j, last_y, stop = i + 1, ln.y1, "end of page"
         while j < len(p1):
             nxt = p1[j]
@@ -277,7 +293,10 @@ def walk_blocks(lines, pg: int) -> list[dict]:
                 stop = "prose"
                 break
             if rules.ADDRESS_LABEL_RE.match(nxt.text):
-                block.append(rules.ADDRESS_LABEL_RE.sub("", nxt.text).strip())
+                part = rules.ADDRESS_LABEL_RE.sub("", nxt.text).strip()
+                block.append(part)
+                if cut is None and rules.whole_address(part):
+                    cut = len(block)
             else:
                 block.append(nxt.text.strip())
             rows.append(j)
@@ -286,6 +305,12 @@ def walk_blocks(lines, pg: int) -> list[dict]:
             if len(block) > 8:
                 stop = "limit"
                 break
+        tail = []
+        if cut is not None:
+            block, tail, rows = block[:cut], block[cut:], rows[:cut]
+            j, stop = rows[-1] + 1, "a labeled whole address"
+        if is_addr and not is_to and not rules._ADDRESS_WORD_RE.match(t):
+            names = rules.names_above(p1, i)
         addr_started, addr_parts, name_rows = False, [], set()
         for part, row in zip(block, rows):
             clean = rules.OCCUPANT_NOISE_RE.sub("", part).strip(" ,;")
@@ -299,7 +324,7 @@ def walk_blocks(lines, pg: int) -> list[dict]:
                 addr_parts.append(part.strip())
         if len(names) > 1:
             names = names[:1] + [n for n in names[1:] if not rules.BUILDING_LINE_RE.search(n)]
-        vetoed = bool(_ATTORNEY_WORDS_RE.search(" ".join(block)))
+        vetoed = rules.block_vetoed(block, tail)
         parsed = nosuffix = None
         if not vetoed and addr_parts:
             joined = " ".join(addr_parts)
@@ -347,7 +372,8 @@ def block_gate(lines, line, truth: dict) -> tuple[str, str, str]:
         if not above:
             return T_BELOW, "the label is below the line", ""
         stop = above[-1]["stop"]
-        gate = {"gap": T_GAP, "prose": T_PROSE, "limit": T_LIMIT}.get(stop, T_GAP)
+        gate = {"gap": T_GAP, "prose": T_PROSE, "limit": T_LIMIT,
+                "a labeled whole address": T_CUT}.get(stop, T_GAP)
         return gate, "the label is above, and its block stops short of the line", ""
     where = "the label is above, and the line is in its block"
     b = blocks[covering]
@@ -452,11 +478,11 @@ def _stack_names(rows, ti) -> str:
 
 def premises_gate(lines, line, truth: dict, typed_street: str) -> str:
     text = "\n".join(ln.text for ln in lines if ln.page == line.page)
-    m = rules.PREMISES_RE.search(text)
-    if not m:
+    found = list(rules.premises_sentences(text))
+    if not found:
         return M_NONE
-    window = re.sub(r"\s+", " ", text[m.start(1): m.start(1) + 200])
-    if norm(typed_street) not in norm(window):
+    windows = [re.sub(r"\s+", " ", text[m.start(1): m.start(1) + 200]) for m in found]
+    if not any(norm(typed_street) in norm(w) for w in windows):
         return M_ELSEWHERE
     parsed, _ = rules.extract_defendant_premises(lines, line.page)
     return BUILT if _right(truth, parsed) else M_OTHER

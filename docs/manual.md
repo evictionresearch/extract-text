@@ -1149,31 +1149,47 @@ accurate and there is less of it. On 27 cases a four-document swing is
 small-n volatility as much as a finding, but it is a real regression on that
 set and worth watching on the next run rather than rounding away.
 
-**November 2026: a strict measure, on 500 King County summonses.** The
-tables above count an address as right when it is close to the hand label.
-A stricter test took 500 King County summonses from 2013, drawn at random
-from the dissertation set, whose addresses a person typed before either
-engine existed. Strict means the house number and the standardized street
-(number, name, type, and direction) both equal the typed ones. The
-documents were read on 2026-11-20 and scored again on 2026-11-27, after the
-standardizer learned four more spellings (the changelog has them).
+**November 2026: a strict measure, on 500 King County summonses.** By a
+strict measure the engine has the street right on 412 of 500 King County
+summonses, or 82.4 percent. Strict means the house number and the
+standardized street (number, name, type, and direction) both equal the ones
+a person typed. The tables above count an address as right when it is close
+to the hand label. The 500 were drawn at random from the dissertation set of
+2013 filings, whose addresses a person typed before either engine existed.
+The engine read them on 2026-12-01, after two rounds of rule changes (the
+changelog has them).
 
 | Deterministic engine, of 500 documents | Documents | Share (95 percent interval) |
 |---|---|---|
-| Returned an address | 464 | 92.8% (90 to 95) |
-| House number right | 438 | 87.6% (84 to 90) |
-| Street right | 400 | 80.0% (76 to 83) |
-| Address on King County's address points list as read | 359 | 71.8% (68 to 76) |
-| Street right, among those 359 | 348 | 96.9% (95 to 98) |
+| Returned an address | 476 | 95.2% (93 to 97) |
+| House number right | 455 | 91.0% (88 to 93) |
+| Street right | 412 | 82.4% (79 to 85) |
+| Address on King County's address points list as read | 369 | 73.8% (70 to 77) |
+| Street right, among those 369 | 357 | 96.7% (94 to 98) |
 
-Under the earlier standardizer the street was counted right on 383 of the
-500 (76.6 percent). The other 17 differ from the typed line in spelling
-alone, such as "SO." for South. Two cautions go with these figures. The
-rules were written with the 2013 documents in view, so the figures are
-probably a little kind to the engine. And the documents run from 2004 to
-2017, so current filings may read differently. The last two rows are why
-the address check (section 11) matters: an address the list confirms is
-right far more often than one it does not.
+Before the two rounds the engine had the street right on 400 of the same
+500 (80.0 percent). Before the standardizer treated four more spellings as
+the same, such as "SO." for South, the count was 383.
+
+The typed addresses hold errors of their own, and the table counts those
+errors against the engine. Two people typed the address from the page for
+172 of the 500 documents. Neither saw the typed address or any engine's
+reading, and a third person settled each document where the two differed.
+The 172 are the 142 documents that this engine or the AI engine got wrong
+by the typed address in the first scoring, and 30 of the 358 that both got
+right. On the 30, the new answer equals the typed address every
+time. On the 142, it differs from the typed address on 23. Scored against
+the new answers, the engine has the street right on 13 documents the table
+counts as misses and wrong on 4 the table counts as right. So the street row
+is about 9 documents low, if the typed addresses of the 328 documents nobody
+typed a second time are as accurate as those 30. One of the 172 pages prints
+no address for the defendant, and the engine returned one there.
+
+The rules were written with the 2013 documents in view, so these figures are
+probably kind to the engine. All 500 were filed in 2013, so current filings
+may read differently. The street is right on 357 of the 369 documents whose
+address the list confirms (96.7 percent) and on 55 of the other 131 (42.0
+percent). That gap is what the address check (section 11) is for.
 
 For context, the pipeline published in the 2024 paper scored a 0.82 mean
 similarity on the same truth data; the July 2026 original ran 0.87 to 0.92,

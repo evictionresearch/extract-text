@@ -12,21 +12,32 @@ A graded answer is matched to a document by its full path and applied only
 while the file is unchanged (its sha256 still matches the one saved with
 the answer). Where a document was graded more than once, the latest save
 wins.
+
+Where the scan's addresses were checked against a list of real ones
+(`address_check.csv`, written by `check_scan`), each row also says how its
+address fared: `match`, `near`, or `no_match`. The check was made on the
+engine's reading, so a row whose street, city, or ZIP a person changed
+carries no verdict.
 """
 from __future__ import annotations
 
 import csv
 from pathlib import Path
 
-from .corrections import _sha256, load_corrections
+from .corrections import _same, _sha256, load_corrections
 from .pipeline import machine_reading, read_scan
 from .standardize import standardize_address
 
 COLUMNS = [
     "doc", "file", "case_number", "plaintiff", "defendant_names",
     "defendant_street", "defendant_unit", "defendant_city", "defendant_state",
-    "defendant_zip", "defendant_address_std", "source", "flags", "text_source",
+    "defendant_zip", "defendant_address_std", "source", "address_check",
+    "address_suggested", "flags", "text_source",
 ]
+
+# the fields the address check looks up; a person's change to one of them
+# means the check no longer describes the address in the row
+CHECKED_FIELDS = ("street", "city", "zip")
 
 
 def _key(path) -> str:
@@ -51,6 +62,18 @@ def graded_answers(folders) -> dict:
     return answers
 
 
+def address_checks(out_dir) -> dict:
+    """The saved address check of a scan, keyed by document number. Empty
+    when the folder has none, or when the scan was run again after the
+    check, since the check then describes readings that are gone."""
+    out_dir = Path(out_dir).expanduser()
+    saved, scan = out_dir / "address_check.csv", out_dir / "extracted.csv"
+    if not saved.exists() or (scan.exists() and saved.stat().st_mtime < scan.stat().st_mtime):
+        return {}
+    with open(saved, newline="") as f:
+        return {int(r["doc"]): r for r in csv.DictReader(f) if (r.get("doc") or "").isdigit()}
+
+
 def case_table(out_dir, graded=(), save=None) -> list[dict]:
     """One row per document of the scan in `out_dir`, graded answers in
     place of the engine's readings. `graded` lists other scan folders whose
@@ -60,9 +83,12 @@ def case_table(out_dir, graded=(), save=None) -> list[dict]:
     `source` is `graded` where a person's answer was used, `engine` where
     the engine's reading stands, and `unreadable` where a person marked the
     document unreadable (the engine's reading is kept, and should not be
-    trusted)."""
+    trusted). `address_check` and `address_suggested` come from the scan's
+    saved address check and are blank where none was made, and on a row
+    whose street, city, or ZIP a person changed."""
     rows, details = read_scan(out_dir)
     answers = graded_answers([out_dir, *(graded or [])])
+    checks = address_checks(out_dir)
     table = []
     for doc, (row, detail) in enumerate(zip(rows, details), 1):
         path = detail.get("file") or row.get("file", "")
@@ -79,6 +105,11 @@ def case_table(out_dir, graded=(), save=None) -> list[dict]:
             names = t["defendants"]
         std = standardize_address(t.get("street", ""), t.get("unit", ""), t.get("city", ""),
                                   t.get("state", ""), t.get("zip", ""))
+        check = checks.get(doc, {})
+        if source == "graded":
+            read = machine_reading(row)
+            if any(not _same(t.get(k, "") or "", read.get(k, "") or "") for k in CHECKED_FIELDS):
+                check = {}
         table.append({
             "doc": doc,
             "file": str(path),
@@ -92,6 +123,8 @@ def case_table(out_dir, graded=(), save=None) -> list[dict]:
             "defendant_zip": t.get("zip", "") or "",
             "defendant_address_std": std["address_std"],
             "source": source,
+            "address_check": check.get("address_check", "") or "",
+            "address_suggested": check.get("address_suggested", "") or "",
             "flags": row.get("flags", "") or "",
             "text_source": row.get("text_source", "") or "",
         })

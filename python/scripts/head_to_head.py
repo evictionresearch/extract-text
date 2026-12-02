@@ -15,6 +15,8 @@ number, or a file name.
                                             [--addresses LIST.csv --preset king_county_wa]
     python scripts/head_to_head.py loss     --truth TRUTH.csv --out OUT --n 500
     python scripts/head_to_head.py loss     --truth TRUTH.csv --out OUT --part dev --n 0 --shapes
+    python scripts/head_to_head.py loss     --truth TRUTH.csv --out OUT --part dev --n 0 --flags NEW.tsv
+    python scripts/head_to_head.py paired   --old OLD.tsv --new NEW.tsv [--save REPORT.txt]
     python scripts/head_to_head.py grade    --truth TRUTH.csv --out OUT --batch split [--serve]
     python scripts/head_to_head.py score    --truth TRUTH.csv --out OUT --blind split
 
@@ -28,6 +30,20 @@ be stopped and started again. `score` prints the tables. `loss` says, for
 each street the rules missed, which stage lost it; with `--shapes`, on the
 dev part only, it also prints the masked shape of each lost street beside
 the shape of what the rules read, for rule work.
+
+`loss --flags PATH` also writes one row per drawn case (its place in the
+seeded draw, whether the rules have the strict street, the loss category,
+the anchor used, and how the typed line split), with no case number or
+value in it. `paired` takes two such files of the same draw, one written
+with the old engine and one with the new, and counts both right, gained,
+lost, and both wrong, so a swap (one gained, one lost) shows where totals
+hide it. To write the old engine's flags, run this same script with
+`PYTHONPATH` set to the other working copy's `src`: the script imports the
+engine and the scorer (`extract_text.evaluate`, `extract_text.standardize`)
+from the package on the path, not from beside itself. The scorer splits
+each typed line with the engine's own parser, so a parser change can move
+a typed line's key as well as a reading; `paired` counts the documents
+whose typed line split another way.
 
 `grade` builds a blind grading page for one batch of the scored part in
 OUT/grade_BATCH/: the form starts empty, no engine reading, box, flag, file
@@ -52,6 +68,13 @@ any of 14 reads at temperature 0, and the backend sets no temperature, so
 the model's own default of 1 applies. It is not part of the 2026-11 run;
 the reading rule applies to `ai`. The reading rule for a run is written down before it (MAINTENANCE.md and
 the project's issue tracker), not after.
+
+The strict measure compares standardized streets, and the standardizer has
+forms (`extract_text.standardize`). `--standardizer 1`, given before the
+command, scores with the form used through 0.4.2, so a table made before
+form 2 can be printed again beside the new one from the same saved readings:
+
+    python scripts/head_to_head.py --standardizer 1 score --truth TRUTH.csv --out OUT --n 500
 """
 
 from __future__ import annotations
@@ -65,6 +88,7 @@ from collections import Counter
 from pathlib import Path
 
 from extract_text import evaluate as ev
+from extract_text import standardize
 
 DEFAULT_SEED = 20261119
 DEFAULT_MODEL = "qwen3.5:9b"
@@ -308,7 +332,7 @@ def cmd_score(args) -> int:
     truths = {c: ev.truth_key(truth_rows[c]["plainAddress"]) for c in cases}
     lines = [f"Head to head on the {args.part} part: {len(cases)} of {len(drawn)} drawn cases read by every lane "
              f"({', '.join(lanes)}). Seed {args.seed}.",
-             "Shares carry a 95 percent interval in brackets."]
+             f"Shares carry a 95 percent interval in brackets. Standardizer form {standardize.FORM}."]
     how = Counter(t["how"] for t in truths.values())
     lines.append("Typed lines split by: " + ", ".join(f"{h} {how[h]}" for h in ev.SPLIT_KINDS if how[h]) + ".")
     for lane, got in lanes.items():
@@ -570,8 +594,11 @@ def cmd_loss(args) -> int:
     manifest = {r["case_number"]: r for r in read_manifest(out)}
     status = json.loads((out / "split.json").read_text())["status"]
     truth_rows = load_truth(args.truth, status)
-    cases = [c for c in drawn_cases(list(manifest.values()), args.part, args.n, args.seed) if c in truth_rows]
+    drawn = drawn_cases(list(manifest.values()), args.part, args.n, args.seed)
+    cases = [c for c in drawn if c in truth_rows]
     kinds, by_state, anchors, n_right, errors = Counter(), Counter(), Counter(), 0, 0
+    # with --flags: one row per drawn case, by its place in the seeded draw
+    flags = {}
     # with --shapes: (kind, typed shape, rules shape) for each lost street, and
     # how the model did on it where it read the document
     exact, words, model = Counter(), Counter(), Counter()
@@ -585,9 +612,11 @@ def cmd_loss(args) -> int:
             candidates = extract_summons_fields(doc)[0]["candidates"]
         except Exception:
             errors += 1
+            flags[case] = ("-", FAILED, "", truth["how"])
             continue
         if ev.compare_address(truth, reading)["street"]:
             n_right += 1
+            flags[case] = ("1", "", reading["anchor"], truth["how"])
             continue
         typed_street = ev.split_address(truth["plain"])["street"]
         in_text = _street_in_text(typed_street, doc.text)[0]
@@ -604,6 +633,7 @@ def cmd_loss(args) -> int:
                 model[(kind, "right")] += bool(ev.compare_address(truth, got)["street"])
         by_state[(kind, "blank" if not reading["street"] else "wrong")] += 1
         anchors[reading["anchor"] or "(no address)"] += 1
+        flags[case] = ("0", kind, reading["anchor"], truth["how"])
     n_lost = sum(kinds.values())
     lines = [f"Where the rules lose the street, on {len(cases)} drawn cases of the {args.part} part "
              f"(seed {args.seed}): {n_right} right, {n_lost} lost"
@@ -639,6 +669,95 @@ def cmd_loss(args) -> int:
     print(report)
     if args.save:
         Path(args.save).expanduser().write_text(report + "\n")
+    if args.flags:
+        write_flags(args.flags, args, drawn, flags)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# flags, and paired: the same documents under two engines, document by document
+
+FLAGS_FIELDS = ("position", "right", "category", "anchor", "split")
+FAILED = "failed to read"
+NO_TYPED = "no typed address"
+
+
+def write_flags(path, args, drawn: list[str], flags: dict[str, tuple]) -> None:
+    """One row per drawn case, in draw order: its place in the seeded draw
+    (0-based), right (1, 0, or - when it failed to read or has no typed
+    address), the loss category (blank when right), the anchor the engine
+    used, and how the typed line was split. No case number, file name, or
+    value read from a document is written; the draw position is a place in
+    a list, and the list is rebuilt only from the manifest in governed
+    storage. A first line starting with '#' says which draw it is."""
+    out = [f"# loss flags: part {args.part}, n {args.n}, seed {args.seed}, standardizer form "
+           f"{standardize.FORM}, drawn {len(drawn)}",
+           "\t".join(FLAGS_FIELDS)]
+    for i, case in enumerate(drawn):
+        right, kind, anchor, how = flags.get(case, ("-", NO_TYPED, "", ""))
+        out.append("\t".join((str(i), right, kind, anchor, how)))
+    Path(path).expanduser().write_text("\n".join(out) + "\n")
+
+
+def read_flags(path) -> tuple[str, list[dict]]:
+    """The '#' line and the rows of a flags file."""
+    text = Path(path).expanduser().read_text().splitlines()
+    head = text[0] if text and text[0].startswith("#") else ""
+    body = [line for line in text if line and not line.startswith("#")]
+    if not body or tuple(body[0].split("\t")) != FLAGS_FIELDS:
+        raise SystemExit(f"{Path(path).name} is not a flags file written by 'loss --flags'")
+    rows = [dict(zip(FLAGS_FIELDS, line.split("\t"))) for line in body[1:]]
+    return head, rows
+
+
+def paired_report(old_head: str, old: list[dict], new_head: str, new: list[dict]) -> list[str]:
+    """Counts of the documents the two runs agree and differ on."""
+    if len(old) != len(new):
+        raise SystemExit(f"the two flags files differ in length ({len(old)} and {len(new)} rows): "
+                         "they are not the same draw")
+    if old_head != new_head:
+        raise SystemExit("the two flags files are not the same draw or standardizer form:\n"
+                         f"  old: {old_head or '(no # line)'}\n  new: {new_head or '(no # line)'}")
+    if any(a["position"] != b["position"] for a, b in zip(old, new)):
+        raise SystemExit("the two flags files list the draw in a different order")
+    tally, moves, lost_anchors, gained_anchors = Counter(), Counter(), Counter(), Counter()
+    split_moved = 0
+    for a, b in zip(old, new):
+        if "-" in (a["right"], b["right"]):
+            tally["left out (failed to read, or no typed address, in either run)"] += 1
+            continue
+        split_moved += a["split"] != b["split"]
+        key = {("1", "1"): "both right", ("0", "1"): "gained (wrong to right)",
+               ("1", "0"): "lost (right to wrong)", ("0", "0"): "both wrong"}[(a["right"], b["right"])]
+        tally[key] += 1
+        if (a["right"], a["category"]) != (b["right"], b["category"]):
+            moves[(a["category"] or "(right)", b["category"] or "(right)")] += 1
+        if key.startswith("lost"):
+            lost_anchors[(a["anchor"] or "(no address)", b["anchor"] or "(no address)")] += 1
+        if key.startswith("gained"):
+            gained_anchors[(a["anchor"] or "(no address)", b["anchor"] or "(no address)")] += 1
+    order = ("both right", "gained (wrong to right)", "lost (right to wrong)", "both wrong",
+             "left out (failed to read, or no typed address, in either run)")
+    lines = [f"Paired, document by document: {len(old)} drawn cases. {old_head.lstrip('# ')}.", ""]
+    lines += [f"  {k:<64}{tally[k]:>6}" for k in order]
+    lines += ["", f"  the typed line split another way in the new run (the scorer splits typed lines with "
+                  f"the engine's own parser): {split_moved}",
+              "", "Documents whose result or loss category changed, old category to new:"]
+    lines += [f"  {n:>6}  {a}  ->  {b}" for (a, b), n in moves.most_common()] or ["  (none)"]
+    lines += ["", "Lost documents by anchor, old to new:"]
+    lines += [f"  {n:>6}  {a}  ->  {b}" for (a, b), n in lost_anchors.most_common()] or ["  (none)"]
+    lines += ["", "Gained documents by anchor, old to new:"]
+    lines += [f"  {n:>6}  {a}  ->  {b}" for (a, b), n in gained_anchors.most_common()] or ["  (none)"]
+    return lines
+
+
+def cmd_paired(args) -> int:
+    old_head, old = read_flags(args.old)
+    new_head, new = read_flags(args.new)
+    report = "\n".join(paired_report(old_head, old, new_head, new))
+    print(report)
+    if args.save:
+        Path(args.save).expanduser().write_text(report + "\n")
     return 0
 
 
@@ -647,6 +766,9 @@ def cmd_loss(args) -> int:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--standardizer", type=int, choices=standardize.FORMS, default=None,
+                   help="the standardizer's form, given before the command; 1 reproduces a table "
+                        "made before form 2 (default: the package's current form)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(a, truth=True, out=True):
@@ -720,9 +842,20 @@ def main(argv=None) -> int:
                    help="also the masked shapes of each lost street beside the rules' reading, "
                         "and how often the ai lane has it right; dev part only")
     a.add_argument("--top", type=int, default=15, help="with --shapes: pairs shown per category")
+    a.add_argument("--flags", default=None, metavar="PATH",
+                   help="also write one row per drawn case (draw position, right, loss category, anchor, "
+                        "how the typed line split) for 'paired'; no case number or value is written")
     a.set_defaults(fn=cmd_loss)
 
+    a = sub.add_parser("paired", help="compare two 'loss --flags' files of the same draw, in counts")
+    a.add_argument("--old", required=True, help="flags written with the old engine")
+    a.add_argument("--new", required=True, help="flags written with the new engine")
+    a.add_argument("--save", default=None, help="also write the report here")
+    a.set_defaults(fn=cmd_paired)
+
     args = p.parse_args(argv)
+    if args.standardizer:
+        standardize.FORM = args.standardizer
     return args.fn(args)
 
 

@@ -3,7 +3,7 @@
 # Author: Tim Thomas
 # Created: 2026-10-29
 # Reviewer:
-# Updated: 2026-11-10
+# Updated: 2026-11-30 (address_misses(), the count-only report of address misses)
 # =============================================================================
 
 #' Check a scan's readings against the page images
@@ -53,6 +53,12 @@
 #'   built (default 1). With `correct = TRUE` the page is served, and any
 #'   other page is rendered the moment you turn to it, so the default is
 #'   enough; a page opened to look only can show only the rendered pages.
+#' @param only Document numbers (the `doc` column) to put on the page, in
+#'   place of a draw: a page of just those documents, for example the ones
+#'   whose address [check_addresses()] did not find on the list. They were
+#'   chosen, not drawn, so their answers do not count toward the accuracy
+#'   estimate. Run the call again with `n` and `draw` to return to a drawn
+#'   page.
 #' @param rebuild Rebuild the page even when one exists. The page is built
 #'   on first use and kept, since building it renders an image of every
 #'   document shown.
@@ -69,13 +75,24 @@
 #' # the calibration batch: 50 drawn at random, for a fair accuracy figure
 #' review_documents(res, correct = TRUE, n = 50, draw = "random")
 #' score_documents(res)
+#' # only the documents whose address is not on the county's list
+#' res <- check_addresses(res, "kc_address_points.csv", preset = "king_county_wa")
+#' not_listed <- res$doc[res$address_check %in% c("near", "no_match")]
+#' review_documents(res, correct = TRUE, only = not_listed)
 #' }
 review_documents <- function(out_dir, correct = FALSE, n = 30,
                              draw = c("flagged", "random"), seed = 42, pages = 1,
-                             rebuild = FALSE, open = interactive()) {
+                             only = NULL, rebuild = FALSE, open = interactive()) {
   out_dir <- scan_folder(out_dir)
   page <- file.path(out_dir, "review", "index.html")
-  if (rebuild || !missing(n) || !missing(draw) || !missing(seed) || !missing(pages)
+  if (!is.null(only)) {
+    only <- sort(unique(as.integer(only)))
+    if (!length(only) || anyNA(only)) cli::cli_abort("{.arg only} holds no document numbers.")
+    cli::cli_progress_step("Building the review page for {length(only)} document{?s}")
+    pipeline_module()$write_review(out_dir, seed = as.integer(seed), only = as.list(only),
+                                   pages = as.integer(pages))
+    cli::cli_progress_done()
+  } else if (rebuild || !missing(n) || !missing(draw) || !missing(seed) || !missing(pages)
       || !file.exists(page)) {
     draw <- match.arg(draw)
     n <- if (is.infinite(n)) .Machine$integer.max else as.integer(n)
@@ -180,6 +197,72 @@ score_documents <- function(out_dir, save = NULL) {
   out
 }
 
+#' Where the engine's addresses went wrong
+#'
+#' Compares the defendant's address the engine read with the graders'
+#' answers saved through [review_documents()], and reports, in counts and
+#' masked shapes only: how many addresses are right as printed, the same
+#' after standardizing (a difference in form only, such as ST against
+#' STREET), or wrong; of the wrong ones, whether the engine found none, the
+#' grader said there is none, or both have one and they differ; which parts
+#' differ (house number, direction, street name, street type, unit, city,
+#' ZIP); the reasons graders picked under "What went wrong with the
+#' address?", alone and by the engine step that found the address; and the
+#' commonest shapes of the engine's address line beside the grader's.
+#'
+#' Every count is given for all graded documents and, in brackets, for the
+#' documents drawn at random for the review page alone. Only the bracketed
+#' counts estimate accuracy for the whole scan; flagged and chosen
+#' documents are the hard ones, shown first on purpose.
+#'
+#' In a shape every letter is A or a and every digit 9. Only street type
+#' words, directions, unit words, and WA are shown as printed, and such a
+#' word directly ahead of a street type is masked too, since it may be the
+#' street's own name. The words graders typed about an address are counted
+#' and never shown; `notes` writes them to a file of their own.
+#'
+#' @param out_dir The scan's output folder, or the tibble returned by
+#'   [scan_documents()].
+#' @param save Optionally, a file to write the report to. It holds no name,
+#'   address, case number, file name, or note, so it can be shared.
+#' @param top How many of the commonest shapes to show for each kind of
+#'   miss and each part (default 15).
+#' @param notes Optionally, a file to write the graders' notes on the
+#'   address to, one per line with the document number and the reason
+#'   code. A note is typed by a person and may hold a value, so keep this
+#'   file with the court documents.
+#' @return The report's lines, as a character vector of class
+#'   `extracttext_report`, which prints as the report.
+#' @export
+#' @examples
+#' \dontrun{
+#' res <- scan_documents("summonses/", out_dir = "results/")
+#' review_documents(res, correct = TRUE)
+#' address_misses(res)
+#' address_misses(res, save = "misses_report.txt", notes = "results/address_notes.txt")
+#' }
+address_misses <- function(out_dir, save = NULL, top = 15, notes = NULL) {
+  out_dir <- scan_folder(out_dir)
+  reviewed <- length(reticulate::import("extract_text.corrections")$load_corrections(out_dir))
+  if (reviewed == 0) {
+    cli::cli_abort(c(
+      "No corrections saved in this scan folder yet.",
+      "i" = "Make some with {.code review_documents(out_dir, correct = TRUE)}"
+    ))
+  }
+  text <- reticulate::import("extract_text.misses")$report(
+    out_dir, top = as.integer(top), notes = if (!is.null(notes)) path.expand(notes)
+  )
+  if (!is.null(save)) writeLines(text, path.expand(save))
+  structure(strsplit(text, "\n", fixed = TRUE)[[1]], class = c("extracttext_report", "character"))
+}
+
+#' @export
+print.extracttext_report <- function(x, ...) {
+  writeLines(unclass(x))
+  invisible(x)
+}
+
 #' The final table: one row per document, graded answers applied
 #'
 #' The end product of a run. Every document of the scan gets one row: case
@@ -208,7 +291,10 @@ score_documents <- function(out_dir, save = NULL) {
 #'   `defendant_unit`, `defendant_city`, `defendant_state`, `defendant_zip`,
 #'   `defendant_address_std`, `source` (`graded`, `engine`, or `unreadable`,
 #'   which keeps the engine's reading of a page a person could not read),
-#'   `flags`, and `text_source`.
+#'   `address_check` and `address_suggested` (from [check_addresses()], when
+#'   it was run on this scan; blank otherwise, and blank on a row whose
+#'   street, city, or ZIP a person changed, since the check was made on the
+#'   engine's reading), `flags`, and `text_source`.
 #' @export
 #' @examples
 #' \dontrun{

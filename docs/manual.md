@@ -652,6 +652,135 @@ R, `score_documents(DIR)` returns the same tallies as a tibble, one row per
 engine and field (checked, right, near, blank, wrong, and the randomly drawn
 documents alone), and its `save` argument writes the masked report.
 
+### Saying why an address is wrong, and counting the misses
+
+When the address in a form differs from the engine's reading, a short list
+appears under it: "What went wrong with the address?" The choices are that
+the engine read the attorney's or the landlord's address, read another
+address on the page, missed an address printed where it did not look (a
+label, a sentence, a table, another page), met a scan that is hard to read
+there, met an address printed in an unusual way, or that the document has
+no address for the defendant, or something else. Beside it is a box for a
+few words about the pattern. Both are optional, and both go away again if
+the address is put back as the engine read it. Never type a name, an
+address, or a case number in that box. The page saves the choice as a
+short code (`address_reason`) and the words as `address_note`, with the
+rest of the answer, in `corrections.jsonl` and in two columns at the end of
+`corrections.csv`. The graders' page carries the same list. A blind page
+does not, since its grader never sees what the engine read.
+
+`address_misses()` in R, or `extract-text misses --out DIR` at a terminal,
+counts where the addresses went wrong. It compares each graded address with
+the engine's reading of the scan as it is now, and prints how many are
+right as printed, how many differ only in form (the same after the
+package's standardizing, such as ST against STREET), and how many are wrong,
+split three ways: the engine found none, the grader said there is none, or
+both have one and they differ. For those, it counts which parts differ,
+each document in every part. Then come the reasons graders picked, alone
+and by the engine step that found the address (the scan's
+`defendant_anchor`), and the commonest masked shapes of the engine's
+address beside the grader's. In a shape every letter is A or a and every
+digit 9; only street type words, directions, unit words, and WA are shown
+as printed, and such a word is masked too when a street type follows it,
+since it may be the street's own name. Every count is given for all graded
+documents and, in brackets, for those drawn at random alone. Only the
+bracketed counts estimate accuracy for the whole scan.
+
+```r
+address_misses(res, save = "misses_report.txt")
+address_misses(res, notes = "results/address_notes.txt")   # the graders' words, kept apart
+```
+
+```bash
+extract-text misses --out results/ --save misses_report.txt --top 15
+```
+
+The report never prints a name, an address, a case number, a file name, or
+the words graders typed; it says how many such notes there are. `notes`
+(`--notes FILE` at a terminal) writes them to a file of their own, one per
+line with the document number and reason. A note is typed by a person and
+can hold a value by mistake, so that file stays with the court documents,
+while the report can be shared.
+
+The output below came from scanning the package's 15 made-up documents
+(`python/tests/fixtures`) and saving made-up answers for them, with
+`--top 1`. The engine's readings are its own; the misses come from the
+made-up answers.
+
+```text
+The defendant's address, the engine's reading against the graders' answers.
+Counts of documents; the documents drawn at random for the review page alone in brackets.
+Only the bracketed counts estimate accuracy for the whole scan.
+
+  graded                                            15  [  14]
+  right as printed                                   8  [   8]
+  same after standardizing (form only)               2  [   2]
+  wrong                                              5  [   4]
+    the engine returned none, the grader one         1  [   0]
+    the engine returned one, the grader none         1  [   1]
+    both have one, and they differ                   3  [   3]
+
+Parts that differ, on the 5 documents where both have an address and it is not right as printed
+(each document counted in every part that differs)
+                     differs  same after standardizing
+  house number             1                         0
+  street direction         1                         0
+  street name              0                         0
+  street type              0                         1
+  unit                     2                         1
+  city                     0                         0
+  ZIP                      1                         0
+
+What went wrong, as the graders said (documents not right as printed)
+                  all missed  extra  differ  form
+  wrong_party       1      0      1       0     0
+  hard_scan         3      1      0       2     0
+  odd_form          1      0      0       1     0
+  (none given)      2      0      0       0     2
+  (missed: the engine returned no address; extra: the grader said there is none; form: a difference in form only)
+  wrong_party   It read the attorney's or the landlord's address
+  hard_scan     The scan is hard to read here (faint, skewed, stamped over, handwritten)
+  odd_form      The address is printed in an unusual way (split across lines, unit apart, abbreviations)
+
+What went wrong, by the engine step that found the address
+  to_block                       5:  2 hard_scan, 2 (none given), 1 wrong_party
+  address_stack                  1:  1 odd_form
+  (no address)                   1:  1 hard_scan
+
+Notes graders typed about the address: 2. They are never printed here; give --notes FILE to write them to a file of your own.
+
+Masked shapes, the engine's address line over the grader's (letters A/a, digits 9;
+only street types, directions, unit words, and WA as printed)
+  the engine returned no address, the grader entered one (1 document, 1 shape)
+       1  engine  (none)
+          grader  9999 AAAAAAA AVE S APT 9, Aaaaaaa, WA 99999
+  the engine returned an address, the grader said there is none (1 document, 1 shape)
+       1  engine  9999-AAAAAAA AVE. NE BLDG AA Apt # 999, Aaaaaaaaa, WA 99999
+          grader  (none)
+  both have an address, and they differ (3 documents, 3 shapes, the 1 commonest)
+       1  engine  9999 AAAAAAA AVE S AAAA, Aaaaaaa, WA 99999
+          grader  9999 AAAAAAA AVE S APT 9, Aaaaaaa, WA 99999
+  the same after standardizing (a difference in form only) (2 documents, 2 shapes, the 1 commonest)
+       1  engine  9999 AAAAAA AVENUE, Aaaaaaa, WA 99999
+          grader  9999 AAAAAA AVE, Aaaaaaa, WA 99999
+  house number differs (1 document, 1 shape)
+       1  engine  99999 AAAAAAA AVE S APT 9, Aaaaaaa, WA 99999
+          grader  9999 AAAAAAA AVE S APT 9, Aaaaaaa, WA 99999
+  street direction differs (1 document, 1 shape)
+       1  engine  9999 AAAAAAA AVE, Aaaaaaa, WA 99999
+          grader  9999 AAAAAAA AVE S APT 9, Aaaaaaa, WA 99999
+  unit differs (2 documents, 2 shapes, the 1 commonest)
+       1  engine  9999 AAAAAAA AVE S AAAA, Aaaaaaa, WA 99999
+          grader  9999 AAAAAAA AVE S APT 9, Aaaaaaa, WA 99999
+  ZIP differs (1 document, 1 shape)
+       1  engine  9999 AAAAAAA AVE S AAAA, Aaaaaaa, WA 99999
+          grader  9999 AAAAAAA AVE S APT 9, Aaaaaaa, WA 99999
+```
+
+"Right as printed" ignores case, spacing, periods, and commas. The state is
+not compared. Documents marked "Can't tell from the page" are left out and
+counted on a line of their own.
+
 ### Checking addresses against a list of real ones
 
 A county's list of the addresses that exist (its address points, from the
@@ -688,6 +817,17 @@ list stays on your computer, and the results are saved to
 corrections, the check also reports how it did against them, counts only:
 how many of the documents the engine read right and wrong it called match,
 near, and no_match, and how often a suggestion was the corrected street.
+
+The check feeds two later steps. `review_documents(res, correct = TRUE,
+only = not_listed)` in R, or `extract-text review --out DIR --unlisted
+--serve` at a terminal, opens the review page on just the documents the
+list did not confirm. They were chosen, not drawn, so their answers do not
+count toward the accuracy estimate. And the case table (`case_table()`,
+`extract-text case-table`) carries `address_check` and `address_suggested`
+on every row, blank where no check was made and on a row whose street,
+city, or ZIP a person changed, since the check was made on the engine's
+reading. A check older than the scan is left out. Run it again after
+scanning again.
 
 ### How many documents to check
 
@@ -1008,6 +1148,48 @@ a flag. Mean similarity rose on all four sets, so what survives is more
 accurate and there is less of it. On 27 cases a four-document swing is
 small-n volatility as much as a finding, but it is a real regression on that
 set and worth watching on the next run rather than rounding away.
+
+**November 2026: a strict measure, on 500 King County summonses.** By a
+strict measure the engine has the street right on 412 of 500 King County
+summonses, or 82.4 percent. Strict means the house number and the
+standardized street (number, name, type, and direction) both equal the ones
+a person typed. The tables above count an address as right when it is close
+to the hand label. The 500 were drawn at random from the dissertation set of
+2013 filings, whose addresses a person typed before either engine existed.
+The engine read them on 2026-12-01, after two rounds of rule changes (the
+changelog has them).
+
+| Deterministic engine, of 500 documents | Documents | Share (95 percent interval) |
+|---|---|---|
+| Returned an address | 476 | 95.2% (93 to 97) |
+| House number right | 455 | 91.0% (88 to 93) |
+| Street right | 412 | 82.4% (79 to 85) |
+| Address on King County's address points list as read | 369 | 73.8% (70 to 77) |
+| Street right, among those 369 | 357 | 96.7% (94 to 98) |
+
+Before the two rounds the engine had the street right on 400 of the same
+500 (80.0 percent). Before the standardizer treated four more spellings as
+the same, such as "SO." for South, the count was 383.
+
+The typed addresses hold errors of their own, and the table counts those
+errors against the engine. Two people typed the address from the page for
+172 of the 500 documents. Neither saw the typed address or any engine's
+reading, and a third person settled each document where the two differed.
+The 172 are the 142 documents that this engine or the AI engine got wrong
+by the typed address in the first scoring, and 30 of the 358 that both got
+right. On the 30, the new answer equals the typed address every
+time. On the 142, it differs from the typed address on 23. Scored against
+the new answers, the engine has the street right on 13 documents the table
+counts as misses and wrong on 4 the table counts as right. So the street row
+is about 9 documents low, if the typed addresses of the 328 documents nobody
+typed a second time are as accurate as those 30. One of the 172 pages prints
+no address for the defendant, and the engine returned one there.
+
+The rules were written with the 2013 documents in view, so these figures are
+probably kind to the engine. All 500 were filed in 2013, so current filings
+may read differently. The street is right on 357 of the 369 documents whose
+address the list confirms (96.7 percent) and on 55 of the other 131 (42.0
+percent). That gap is what the address check (section 11) is for.
 
 For context, the pipeline published in the 2024 paper scored a 0.82 mean
 similarity on the same truth data; the July 2026 original ran 0.87 to 0.92,

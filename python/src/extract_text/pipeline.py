@@ -630,10 +630,17 @@ RULES_PANEL = f"""
     <li><b>Boxes.</b> A box shows where a value is printed. Delete one that sits in the wrong place,
       and draw one where the value is. A box you draw is added to the ones already there.</li>
     <li>Press <b>Save</b> on every document, even when the engine got everything right.</li>
-  </ul>
+<!--why-->  </ul>
   <p>The full rules are in <a href="{GRADING_URL}" target="_blank" rel="noopener noreferrer">GRADING.md</a>
     (opens on GitHub, which needs the internet).</p>
 </details>"""
+# The rules panel's line about the "what went wrong" list, on every page
+# that shows the engine's reading (a blind page has no list: its grader does
+# not know what the engine read)
+WHY_RULE = """    <li><b>What went wrong.</b> When the address differs from the engine's reading, a short list
+      asks why. Pick one if you can tell, and add a few words if they help, never a name, an
+      address, or a case number.</li>
+"""
 # What to do after the last Save, on a page served from the reviewer's own
 # computer. Shown only where answers can be saved to the scan folder.
 DONE_PANEL = f"""
@@ -757,7 +764,7 @@ def evidence_boxes(detail: dict) -> tuple[str, str]:
 
 def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=False,
                  attorneys=0, order="worst", overlap=0, rows=None, pages=1, blind=False,
-                 fields="all"):
+                 fields="all", only=None):
     """Build review/index.html from a finished scan directory: page-1 image
     beside the extracted fields, flagged documents first, then a seeded
     sample of the rest. This is where a person checks the machine's work.
@@ -796,6 +803,13 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
     the documents one person has already graded) can be graded again
     blind.
 
+    `only` builds the plain page for just those document numbers, each form
+    starting from the engine's reading as usual: the documents a person
+    chose to check, such as those whose address is not on a list of real
+    addresses. They were chosen, not drawn, so their answers never count
+    toward the accuracy estimate, unless an earlier page drew them at
+    random.
+
     `blind` is for gold sets, whose answers measure accuracy: the form
     starts empty, and no engine's reading, box, flag, or agreement note is
     on the page, nor a button that fills the form from an engine. The order
@@ -819,6 +833,8 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
         raise ValueError("a form with the address alone is for blind pages only")
     if blind and rows and not graders:
         raise ValueError("the settling page shows graders' answers, so it cannot be blind")
+    if only and (rows or graders or blind):
+        raise ValueError("`only` builds the plain review page; leave off rows, graders, and blind")
     address_only = blind and fields == "address"
     if blind:
         flagged_first, order = False, "random"
@@ -863,13 +879,22 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
         if random_order:
             drawn = {i: "random" for i, _ in subset}
         drawn.update({i: "random" for i in shared})
-    if rows:
-        wanted = sorted({int(i) for i in rows})
+    if rows or only:
+        wanted = sorted({int(i) for i in rows or only})
         missing = [i for i in wanted if not 1 <= i <= len(numbered)]
         if missing:
             raise ValueError(f"no document numbered {missing[0]} in this scan")
         subset = [numbered[i - 1] for i in wanted]
-    else:
+    if only:
+        # keep what earlier pages recorded, and mark the rest as chosen: a
+        # row with no record would otherwise be taken for a random draw
+        try:
+            earlier = json.loads((rev / "sample.json").read_text())
+        except (OSError, ValueError):
+            earlier = {}
+        earlier.update({str(i): earlier.get(str(i), "flagged") for i in wanted})
+        (rev / "sample.json").write_text(json.dumps(earlier))
+    elif not rows:
         (rev / "sample.json").write_text(
             json.dumps({str(i): how for i, how in sorted(drawn.items())}))
     # its own seeded draw, so turning it on never changes which documents
@@ -916,12 +941,27 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
                             for field, c in sorted(totals.items(), key=lambda fc: -sum(fc[1].values())))
                 + ".</p>")
 
-    from .corrections import stale_corrections
+    from .corrections import ADDRESS_REASONS, stale_corrections
 
     stale = stale_corrections(out)
     cells = []
     esc = lambda s: ((s or "").replace("&", "&amp;").replace("<", "&lt;")
                      .replace('"', "&quot;"))
+    # why the engine got the address wrong: a pick-list and a few words,
+    # shown under the address while it differs from the engine's reading.
+    # A blind page has neither, since its grader does not see that reading
+    why_box = "" if blind else (
+        '<div class="why" hidden>\n'
+        '        <label>What went wrong with the address? <select name="address_reason">'
+        '<option value="">Pick one if you can tell (optional)</option>'
+        + "".join(f'<option value="{code}">{esc(label)}</option>'
+                  for code, label in ADDRESS_REASONS.items())
+        + '</select></label>\n'
+        '        <label>What you saw, in a few words <input name="address_note" maxlength="300" '
+        'placeholder="optional"></label>\n'
+        '        <p class="whyhelp">Describe the pattern in words. Do not type a name, an address, '
+        'or a case number here.</p>\n'
+        '      </div>')
     for i, r in subset:
         src = Path(details[i - 1].get("file", ""))
         img_name = page_image_path(rev, i).name
@@ -990,6 +1030,9 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
           <i>{esc(r.get('defendant_anchor',''))}</i></td>{ai_col(r.get('ai_defendant_address','') + (f'  (similarity {sim})' if sim != '' else ''))}</tr>
       <tr{mark('attorney firm')}><th>Attorney</th><td>{esc(both_parts(r.get('attorney_names'), r.get('attorney_firm'), r.get('attorney_address_raw')))}</td>{ai_col(both_parts('; '.join((ai_answer or {}).get('attorneys', [])), r.get('ai_law_firm'), r.get('ai_law_firm_address')))}</tr>
     </table>"""
+        # the engine's address, for the page to tell when the grader's differs
+        engine_addr = "" if blind else ' data-engine="{}"'.format(esc(json.dumps(
+            {k: v for k, v in machine_reading(r).items() if k in ("street", "unit", "city", "state", "zip")})))
         names = "" if address_only else f"""<label>Plaintiff, the name only (several plaintiffs, one per line) <textarea name="plaintiff" rows="1">{esc(chr(10).join(p.strip() for p in start['plaintiff'].split(';') if p.strip()))}</textarea></label>
       <label>Defendants, one per line <textarea name="defendants" rows="2">{esc(chr(10).join(start['defendants']))}</textarea></label>"""
         cells.append(f"""
@@ -1011,7 +1054,7 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
     {verdict}
     {table}
     <form class="fix" data-row="{i}" data-ai="{esc(json.dumps(ai_answer)) if ai_answer else ''}"
-          data-differ="{esc(json.dumps(differ_by_row.get(i, {})))}">
+          data-differ="{esc(json.dumps(differ_by_row.get(i, {})))}"{engine_addr}>
       <p class="hint">The right answer, as printed on the page. {hint}</p>
       {names}
       <div class="addr">
@@ -1021,6 +1064,7 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
         <label class="short">State <input name="state" value="{esc(start['state'])}"></label>
         <label class="short">ZIP <input name="zip" value="{esc(start['zip'])}"></label>
       </div>
+      {why_box}
       {att_box}
       <label>Note <input name="note" placeholder="optional"></label>
       <div class="buttons">
@@ -1124,6 +1168,9 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
  .addr label{{flex:1 1 7rem}} .addr label.street{{flex:3 1 16rem}}
  .addr label.unit{{flex:2 1 10rem}}
  .addr label.short{{flex:0 1 5rem}}
+ form.fix select{{display:block;width:100%;box-sizing:border-box;font:inherit;padding:.2rem .3rem}}
+ .why{{border-left:3px solid #e0a030;background:#fffaf0;margin:.4rem 0;padding:.1rem .6rem}}
+ .whyhelp{{margin:.1rem 0 .3rem;font-size:12px;color:#666}}
  fieldset.att{{border:1px solid #d8e0ea;margin:.6rem 0 .3rem;padding:.2rem .6rem .4rem}}
  fieldset.att legend{{color:#444;padding:0 .3rem}}
  .hint{{margin:0 0 .4rem;color:#555}}
@@ -1150,7 +1197,7 @@ def write_review(out_dir, n=30, seed=SAMPLE_SEED, flagged_first=True, graders=Fa
  f'''<h1>Review: {len(subset)} of {len(rows_scan)} documents
     ({len(flagged)} flagged in total; {('in random order' if random_order else 'worst first') if graders else 'flagged shown first' if flagged_first else 'a random draw'})</h1>'''}
 <p id="count"></p>
-{BLIND_ADDRESS_PANEL if address_only else RULES_PANEL}
+{BLIND_ADDRESS_PANEL if address_only else RULES_PANEL.replace("<!--why-->", "" if blind else WHY_RULE)}
 {settle_summary}
 {GRADER_PANEL if graders else ''}
 {f'<div id="stale">{stale} earlier answer{"s" if stale != 1 else ""} saved in this folder belong to documents that are no longer at the same rows (the folder was scanned again with a different draw). They stay in corrections.jsonl and are not shown here, scored, or learned from.</div>' if stale else ''}
@@ -1211,9 +1258,29 @@ function fill(f, c) {{
   if (f.elements.attorneys && !f.elements.attorney_firm && c.truth.attorney_firm)
     f.elements.attorneys.value = [f.elements.attorneys.value, c.truth.attorney_firm].filter(Boolean).join("\\n");
   f.dataset.usedAi = c.used_ai_fill ? "1" : "";
+  // the reason and words saved with an answer's address come back with it;
+  // a fill of the attorney block alone leaves them as they are
+  if (f.elements.address_reason && "street" in c.truth) {{
+    f.elements.address_reason.value = c.address_reason || "";
+    f.elements.address_note.value = c.address_note || "";
+  }}
+  showWhy(f);
   f.querySelectorAll("textarea").forEach(grow);
   // boxes saved with the answer are drawn again, dashed, each on its page
   if (c.boxes) setEdits(f, normalizeBoxes(c.boxes), true);
+}}
+// the "what went wrong" list under the address shows while the address in
+// the form differs from the engine's reading, ignoring case and spacing
+const ADDRESS = ["street", "unit", "city", "state", "zip"];
+const squashed = v => (v || "").trim().replace(/\\s+/g, " ").toLowerCase();
+function addressWrong(f) {{
+  if (!f.dataset.engine) return false;
+  const read = JSON.parse(f.dataset.engine);
+  return ADDRESS.some(k => f.elements[k] && squashed(f.elements[k].value) !== squashed(read[k]));
+}}
+function showWhy(f) {{
+  const why = f.querySelector(".why");
+  if (why) why.hidden = !addressWrong(f);
 }}
 function mark(f, c) {{
   f.classList.add("saved");
@@ -1228,8 +1295,10 @@ function mark(f, c) {{
 // the settling page: an unsettled card's boxes start empty, so nothing is
 // chosen until Keep is pressed
 function clear(f) {{
-  for (const k of [...FIELDS, ...LISTS]) if (f.elements[k]) f.elements[k].value = "";
+  for (const k of [...FIELDS, ...LISTS, "address_reason", "address_note"])
+    if (f.elements[k]) f.elements[k].value = "";
   f.dataset.usedAi = "";
+  showWhy(f);
   f.querySelectorAll("textarea").forEach(grow);
 }}
 // the settling page: whose answer was kept, marked on the answers table
@@ -1704,6 +1773,7 @@ for (const b of document.querySelectorAll("button.use-ai")) {{
       f.elements.attorneys.value = [...(a.attorneys || []), a.attorney_firm].filter(Boolean).join("\\n");
     f.querySelectorAll("textarea").forEach(grow);
     f.dataset.usedAi = "1";
+    showWhy(f);
     setStatus(f, a.address_unsplit
       ? "Filled from the AI engine. Its address is all in Street; split it into the boxes, check against the page, then Save"
       : "Filled from the AI engine. Check it against the page, then Save", "");
@@ -1712,8 +1782,10 @@ for (const b of document.querySelectorAll("button.use-ai")) {{
 
 for (const f of forms) {{
   f.querySelectorAll("textarea").forEach(grow);
+  showWhy(f);
   f.addEventListener("input", e => {{
     if (e.target.tagName === "TEXTAREA") grow(e.target);
+    showWhy(f);
     if (f.dataset.from !== undefined) f.dataset.edited = "1";
     f.dataset.dirty = "1";
     if (SETTLE) showChosen(f);
@@ -1741,6 +1813,13 @@ for (const f of forms) {{
       boxes: getEdits(f),
       blind: BLIND, fields: ASKED, guide_version: GUIDE,
     }};
+    // the reason and words for the address go only while the list is shown,
+    // that is, while the address differs from the engine's reading
+    const why = f.querySelector(".why");
+    if (why && !why.hidden) {{
+      body.address_reason = f.elements.address_reason.value;
+      body.address_note = f.elements.address_note.value.trim();
+    }}
     if (GRADERS && !body.reviewer) {{
       setStatus(f, "Not saved: put your name at the top of the page first", "err");
       return;

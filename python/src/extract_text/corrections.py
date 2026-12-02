@@ -31,6 +31,13 @@ A correction is a labeled example, and the file is built to be used as one:
   defendant's address alone, and the other fields are then empty because
   nobody was asked, not because the page lacks them. `guide_version` is
   the version of GRADING.md the page was built with.
+- `address_reason` and `address_note` (from 2026-11-30, present only when
+  given) say why the engine got the defendant's address wrong: one code
+  from `ADDRESS_REASONS`, and a few words of the grader's own. The page
+  offers them only when the address differs from the engine's reading.
+  The note is meant to describe a pattern, never to hold a value, but it
+  is typed by a person, so nothing prints it; `extract-text misses
+  --notes FILE` writes the notes to a file of their own.
 
 The file holds whatever the documents hold, names and addresses included.
 It lives in the scan directory, which must be governed storage.
@@ -59,6 +66,22 @@ MAX_FIELD = 300
 # a caption can name a dozen plaintiffs; at MAX_FIELD the list was cut short
 MAX_PLAINTIFF = 3000
 
+#: why the engine got the defendant's address wrong, as the review page
+#: offers it: a short stable code (what is saved) and its label (what the
+#: grader reads). One pick per document. The codes are stored, counted,
+#: and printed by `extract-text misses`; change a label freely, never a code
+ADDRESS_REASONS = {
+    "wrong_party": "It read the attorney's or the landlord's address",
+    "wrong_other": "It read another address on the page",
+    "not_read": "The address is on the page where the engine did not read it "
+                "(a label, a sentence, a table, another page)",
+    "hard_scan": "The scan is hard to read here (faint, skewed, stamped over, handwritten)",
+    "odd_form": "The address is printed in an unusual way "
+                "(split across lines, unit apart, abbreviations)",
+    "no_address": "This document has no address for the defendant",
+    "other": "Something else",
+}
+
 CSV_COLUMNS = [
     "row", "file", "sha256", "sampled_as", "verdict", "changed_fields",
     "plaintiff", "defendants", "street", "unit", "city", "state", "zip",
@@ -70,6 +93,9 @@ CSV_COLUMNS = [
     "ai_attorneys", "ai_attorney_firm", "ai_attorney_address", "ai_changed_fields",
     "used_ai_fill", "flags", "reviewer", "reviewer_email", "saved_at",
     "blind", "asked", "guide_version",
+    # added 2026-11-30 at the end, so a reader that looks columns up by name
+    # or by their old positions is unaffected
+    "address_reason", "address_note",
 ]
 
 
@@ -291,6 +317,11 @@ def build_correction(row_no: int, body: dict, rows: list, details: list,
         # whose boxes they drew, moved, or removed; the engine's own boxes
         # are in the scan's evidence
         **({"boxes": boxes} if (boxes := _boxes(body.get("boxes"))) else {}),
+        # why the engine got the address wrong, when the grader said; a code
+        # the page does not offer is dropped, not kept as free text
+        **({"address_reason": reason} if (reason := _text(body.get("address_reason"), 40))
+           in ADDRESS_REASONS else {}),
+        **({"address_note": note} if (note := _text(body.get("address_note"))) else {}),
     }
 
 
@@ -440,6 +471,8 @@ def write_corrections_csv(out_dir) -> Path:
                 "reviewer_email": c.get("reviewer_email", ""), "saved_at": c["saved_at"],
                 "blind": c.get("blind", False), "asked": c.get("asked", "all"),
                 "guide_version": c.get("guide_version", ""),
+                "address_reason": c.get("address_reason", ""),
+                "address_note": c.get("address_note", ""),
             })
     return path
 
@@ -505,9 +538,14 @@ def make_review_server(out_dir, port=8765):
                 with lock:
                     every = load_answers(out)
                 # `settled` marks an answer saved on the settling page, which
-                # that page leaves out of the graders' columns
+                # that page leaves out of the graders' columns. A grader's
+                # reason and note for the address go with the answer, so
+                # keeping it keeps them
                 return self._json(200, {str(k): {who: {"truth": c["truth"], "verdict": c["verdict"],
-                                                       "settled": bool(c.get("settled"))}
+                                                       "settled": bool(c.get("settled")),
+                                                       **{key: c[key] for key in
+                                                          ("address_reason", "address_note")
+                                                          if c.get(key)}}
                                                  for who, c in v.items()}
                                         for k, v in every.items()})
             if path.startswith("/doc/"):

@@ -352,7 +352,7 @@ Then give `scan()` the list, `summonses`, in place of `docs_dir`.
 :::
 
 ::: {.note}
-**Practice first, on made-up documents.** Steps 4 to 8 run on the package's 15 made-up documents as well as on real ones, so you can learn the grading page before you open a court record. The lines below download the package's code (about 10 MB) into a folder in your home directory. The documents are few and partly repeat one another, so the practice scores mean nothing. Delete the folder when you are done.
+**Practice first, on made-up documents.** Steps 4 to 8 run on the package's 15 made-up documents as well as on real ones, so you can learn the grading page before you open a court record. The lines below download the package's code (about 10 MB) into a folder in your home directory. The documents are few and partly repeat one another, so the practice scores mean nothing. The same folder holds a made-up address list, `synthetic_address_points.csv`, for the check in step 8. Delete the folder when you are done.
 
 ::::: {.tabs}
 :::: {.tab data-tab="r"}
@@ -572,7 +572,8 @@ Then score the engine against your answers.
 ::::: {.tabs}
 :::: {.tab data-tab="r"}
 ```r
-score_documents(res)
+score <- score_documents(res)
+score
 ```
 
 ```{.output}
@@ -586,7 +587,13 @@ score_documents(res)
 7 zip              1     1     0     0     0
 ```
 
-This example is the one made-up document graded in the video, where the engine misread the city. It is shortened to the main columns. With 50 graded documents, `checked` reads 50. The score has one row per field and counts how many documents the engine got right, nearly right (the right content written differently, such as Ave for Avenue), left blank, or got wrong. Two more columns, `right_random` and `checked_random`, give the accuracy estimate for the whole folder when you divide the first by the second.
+This example is the one made-up document graded in the video, where the engine misread the city. It is shortened to the main columns. With 50 graded documents, `checked` reads 50. The score has one row per field and counts how many documents the engine got right, nearly right (the right content written differently, such as Ave for Avenue), left blank, or got wrong. Two more columns, `right_random` and `checked_random`, give the accuracy estimate for the whole folder when you divide the first by the second. The next lines do that, in percent.
+
+```r
+score %>%
+  mutate(pct_right = round(100 * right_random / checked_random)) %>%
+  select(field, checked_random, right_random, pct_right)
+```
 ::::
 
 :::: {.tab data-tab="terminal"}
@@ -744,7 +751,11 @@ The first sample told you whether to run everything. A second sample measures th
 ```r
 review_documents(res_all, correct = TRUE, n = n_sample, draw = "random", seed = 1)
 
-score_documents(res_all)
+score_all <- score_documents(res_all)
+
+score_all %>%
+  mutate(pct_right = round(100 * right_random / checked_random)) %>%
+  select(field, checked_random, right_random, pct_right)
 ```
 ::::
 
@@ -798,25 +809,113 @@ Without `--random`, the page shows flagged documents first. `--n` is how many do
 
 ## [8]{.num} Build the final table {#table}
 
+**First, if you have one, check the addresses against a list of real ones.** This part is optional. A county's list of the addresses that exist (its address points, from the county GIS office, saved as a CSV file) settles what no document can, whether an address is real. The check marks each address the engine read as `match` (on the list as read), `near` (the same house number on a street spelled almost the same, or on the same street under another ZIP code), or `no_match`. On 500 King County summonses from 2013, the list confirmed the engine's address on 369, and the street was right on 357 of those, 97 percent ([section 13 of the manual](https://github.com/evictionresearch/extract-text/blob/main/docs/manual.md#13-accuracy-measured-honestly){target="_blank" rel="noopener noreferrer"}). A `match` is an address to trust. The others are the ones to look at.
+
+::::: {.tabs}
+:::: {.tab data-tab="r"}
+`street`, `zip`, and `city` name the list's columns, with the house number and street together in one column. For King County's address points, give `preset = "king_county_wa"` in their place.
+
+```r
+address_list <- "path/to/address_points.csv"
+
+res_all <- check_addresses(res_all, address_list,
+                           street = "ADDRESS", zip = "ZIP", city = "CITY")
+
+count(res_all, address_check)
+```
+
+```{.output}
+# A tibble: 4 × 2
+  address_check     n
+  <chr>         <int>
+1 ""                1
+2 "match"          11
+3 "near"            2
+4 "no_match"        1
+```
+
+This example is the package's 15 made-up practice documents against its made-up list, `synthetic_address_points.csv` in the practice folder, with `preset = "king_county_wa"`. The blank row is a document where the engine read no address.
+::::
+
+:::: {.tab data-tab="terminal"}
+`--street`, `--zip`, and `--city` name the list's columns, with the house number and street together in one column. For King County's address points, give `--preset king_county_wa` in their place.
+
+```bash
+extract-text check-addresses --out RESULTS/all --reference address_points.csv --street ADDRESS --zip ZIP --city CITY
+```
+
+```{.output}
+Details: RESULTS/all/address_check.csv
+Address check, 15 documents: 11 match, 2 near, 1 no_match, 1 not checked
+```
+
+This example is the package's 15 made-up practice documents against its made-up list, `synthetic_address_points.csv` in the practice folder, with `--preset king_county_wa`.
+::::
+
+:::: {.tab data-tab="python"}
+The check is a terminal command. `--street`, `--zip`, and `--city` name the list's columns, with the house number and street together in one column. For King County's address points, give `--preset king_county_wa` in their place.
+
+```bash
+extract-text check-addresses --out RESULTS/all --reference address_points.csv --street ADDRESS --zip ZIP --city CITY
+```
+
+```{.output}
+Details: RESULTS/all/address_check.csv
+Address check, 15 documents: 11 match, 2 near, 1 no_match, 1 not checked
+```
+
+This example is the package's 15 made-up practice documents against its made-up list, `synthetic_address_points.csv` in the practice folder, with `--preset king_county_wa`.
+::::
+:::::
+
+Then grade the documents the list did not confirm, so that their rows carry your answer. You chose these documents, so their answers leave the score from step 7 as it was. A `no_match` is not proof of an error. Lists hold today's addresses, and a building since demolished will not match a correct reading of an old filing.
+
+::::: {.tabs}
+:::: {.tab data-tab="r"}
+```r
+not_listed <- res_all$doc[res_all$address_check %in% c("near", "no_match")]
+review_documents(res_all, correct = TRUE, only = not_listed)
+```
+::::
+
+:::: {.tab data-tab="terminal"}
+```bash
+extract-text review --out RESULTS/all --unlisted --serve
+```
+::::
+
+:::: {.tab data-tab="python"}
+```bash
+extract-text review --out RESULTS/all --unlisted --serve
+```
+::::
+:::::
+
+**Then build the table.**
+
 ::::: {.tabs}
 :::: {.tab data-tab="r"}
 ```r
 cases <- case_table(res_all, graded = sample_dir,
                     save = file.path(results, "case_table.csv"))
 
-# How many rows carry a graded answer, and how many the engine's reading
-count(cases, source)
+# Which rows to trust
+count(cases, source, address_check)
 ```
 
 ```{.output}
-# A tibble: 2 × 2
-  source     n
-  <chr>  <int>
-1 engine     5
-2 graded     1
+# A tibble: 6 × 3
+  source address_check     n
+  <chr>  <chr>         <int>
+1 engine ""                1
+2 engine "match"           7
+3 engine "no_match"        1
+4 graded ""                1
+5 graded "match"           4
+6 graded "near"            1
 ```
 
-In this example, from six made-up documents, one row carries a graded answer and five carry the engine's reading.
+In this example, from the package's 15 made-up practice documents, six rows carry a graded answer and nine carry the engine's reading. Seven of the nine are on the address list as read.
 ::::
 
 :::: {.tab data-tab="terminal"}
@@ -827,9 +926,10 @@ extract-text case-table --out RESULTS/all --graded RESULTS/sample --save RESULTS
 ```{.output}
 Table saved to RESULTS/case_table.csv
 Documents in the table: 15 (9 engine, 6 graded)
+Addresses the engine read and nobody graded, against the address list: 7 match, 0 near, 1 no_match
 ```
 
-In this example, from the package's 15 made-up practice documents, six rows carry a graded answer and nine carry the engine's reading.
+In this example, from the package's 15 made-up practice documents, six rows carry a graded answer and nine carry the engine's reading. Seven of the nine are on the address list as read. The last line appears only when the addresses were checked.
 ::::
 
 :::: {.tab data-tab="python"}
@@ -842,9 +942,10 @@ extract-text case-table --out RESULTS/all --graded RESULTS/sample --save RESULTS
 ```{.output}
 Table saved to RESULTS/case_table.csv
 Documents in the table: 15 (9 engine, 6 graded)
+Addresses the engine read and nobody graded, against the address list: 7 match, 0 near, 1 no_match
 ```
 
-In this example, from the package's 15 made-up practice documents, six rows carry a graded answer and nine carry the engine's reading.
+In this example, from the package's 15 made-up practice documents, six rows carry a graded answer and nine carry the engine's reading. Seven of the nine are on the address list as read. The last line appears only when the addresses were checked.
 
 To go on working with the table in Python, read the file.
 
@@ -857,11 +958,14 @@ with open(f"{results}/case_table.csv", newline="", encoding="utf-8") as f:
 ::::
 :::::
 
-The table has one row per document, with the case number, the plaintiff, the defendants, and the defendants' address. Your graded answers from both samples replace the engine's wherever you gave one, and the `source` column says which each row carries. The table is saved as `case_table.csv` in your results folder.
+The table has one row per document, with the case number, the plaintiff, the defendants, and the defendants' address. Your graded answers replace the engine's wherever you gave one, and the `source` column says which each row carries. `address_check` carries the list's verdict on the address in the row, and is blank where no check was made. The table is saved as `case_table.csv` in your results folder.
+
+That gives three kinds of row. A `graded` row is a person's answer. An `engine` row with `match` is the engine's reading, confirmed by the list. Any other `engine` row is the engine's reading alone, so check it before you rely on it.
 
 ## Go further {#next}
 
 - **The R script.** [`getting_started_example_script.R`](https://github.com/evictionresearch/extract-text/blob/main/getting_started_example_script.R){target="_blank" rel="noopener noreferrer"} holds the R code of every step on this page in one file.
+- **Updating.** When a new version is published, run the install of step 2 again and restart R. At a terminal, add `--force-reinstall --no-deps` after `pip install`, because pip keeps the copy it has when the version number is unchanged.
 - **When to scan again.** Grading does not change the engine, so scan again only after you update the package, change a rule, or approve a template. [Start here](https://github.com/evictionresearch/extract-text/blob/main/docs/start_here.md#what-grading-does){target="_blank" rel="noopener noreferrer"} says more.
 - **The whole procedure on one page.** [Start here](https://github.com/evictionresearch/extract-text/blob/main/docs/start_here.md){target="_blank" rel="noopener noreferrer"} gives the same steps in plain words, and ends with all eight as terminal commands and as Python.
 - **Make the engine read your documents better.** [Improve it](improve.html) shows how to tell us what goes wrong, with no programming, and how to change the rules on your own copy.
@@ -882,6 +986,8 @@ library(extracttext)
 reticulate::use_virtualenv("r-extracttext", required = TRUE)
 extracttext_doctor()
 ```
+
+**In R, a line begins "WARN: Could not find the platform standard library directory".** It comes from Python 3.15, the version Homebrew now installs, and can be ignored. The checkup and every step after it ran with it on our test.
 
 **At a terminal, `extract-text` gives "command not found".** The environment from step 2 is not turned on in this window. On a Mac or Linux, run `source ~/extract-text-env/bin/activate` and try again.
 

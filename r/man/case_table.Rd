@@ -21,7 +21,10 @@ A tibble, one row per document: \code{doc}, \code{file}, \code{case_number},
 \code{defendant_unit}, \code{defendant_city}, \code{defendant_state}, \code{defendant_zip},
 \code{defendant_address_std}, \code{source} (\code{graded}, \code{engine}, or \code{unreadable},
 which keeps the engine's reading of a page a person could not read),
-\code{flags}, and \code{text_source}.
+\code{address_check} and \code{address_suggested} (from \code{\link[=check_addresses]{check_addresses()}}, when
+it was run on this scan; blank otherwise, and blank on a row whose
+street, city, or ZIP a person changed, since the check was made on the
+engine's reading), \code{flags}, and \code{text_source}.
 }
 \description{
 The end product of a run. Every document of the scan gets one row: case

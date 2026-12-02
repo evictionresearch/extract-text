@@ -29,7 +29,9 @@ Invisibly, the environment name.
 \description{
 Creates the \code{r-extracttext} Python environment and installs the engine
 into it, straight from the project repository. Run once per machine, then
-restart R. This installs Python code only; the two helper programs the
+restart R. Run it again to bring in an update: the engine is installed
+afresh each time, whether or not its version number changed. This
+installs Python code only; the two helper programs the
 engine shells out to (poppler for PDFs, tesseract for scanned pages) come
 from your system package manager, and \code{\link[=extracttext_doctor]{extracttext_doctor()}} tells you
 exactly what to install if they are missing.

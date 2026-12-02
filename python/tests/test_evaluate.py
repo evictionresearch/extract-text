@@ -465,3 +465,89 @@ def test_score_can_be_held_to_chosen_lanes(setup, capsys):
     assert "3 of 3 drawn cases read by every lane (rules)" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         h2h.main(["score", "--truth", str(truth), "--out", str(out), "--n", "0", "--lanes", "rules,ai"])
+
+
+# ---------------------------------------------------------------------------
+# loss --flags and paired (rules round 2, 2026-11-30)
+
+
+@needs_system_tools
+def test_loss_flags_write_one_row_per_drawn_case_and_no_value(setup, capsys, tmp_path):
+    archive, truth, listed, out = setup
+    h2h = _script()
+    h2h.main(["split", "--truth", str(truth), "--archive", str(archive), "--out", str(out), "--test", "0"])
+    flags = tmp_path / "flags.tsv"
+    assert h2h.main(["loss", "--truth", str(truth), "--out", str(out), "--part", "dev", "--n", "0",
+                     "--flags", str(flags)]) == 0
+    capsys.readouterr()
+    text = flags.read_text()
+    head, rows = h2h.read_flags(flags)
+    assert head.startswith("# loss flags: part dev, n 0, seed 20261119, standardizer form")
+    assert [r["position"] for r in rows] == ["0", "1", "2"]
+    assert sorted(r["right"] for r in rows) == ["0", "1", "1"]
+    lost = next(r for r in rows if r["right"] == "0")
+    assert lost["category"] == "not in the text" and lost["split"] == "pattern"
+    assert all(r["anchor"] for r in rows if r["right"] == "1")
+    for word in PRIVATE:
+        assert word not in text, f"{word!r} was written"
+    # the same draw paired with itself: nothing gained, nothing lost
+    capsys.readouterr()
+    assert h2h.main(["paired", "--old", str(flags), "--new", str(flags)]) == 0
+    report = capsys.readouterr().out
+    assert "gained (wrong to right)" in report and "lost (right to wrong)" in report
+    for word in PRIVATE:
+        assert word not in report, f"{word!r} was printed"
+
+
+def _flags(path, rows, head="# loss flags: part dev, n 0, seed 1, standardizer form 2, drawn 5"):
+    lines = [head, "position\tright\tcategory\tanchor\tsplit"]
+    lines += ["\t".join((str(i), *r)) for i, r in enumerate(rows)]
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def test_paired_counts_a_swap_that_totals_hide(tmp_path, capsys):
+    h2h = _script()
+    nc, pw = "in the text, no candidate", "chosen block, parsed wrong"
+    old = _flags(tmp_path / "old.tsv", [
+        ("1", "", "to_block", "pattern"),            # both right
+        ("0", nc, "", "pattern"),                    # gained
+        ("1", "", "address_stack", "pattern"),       # lost
+        ("0", pw, "to_block", "comma"),              # both wrong, category unchanged, split moved
+        ("-", "failed to read", "", "pattern"),      # left out
+    ])
+    new = _flags(tmp_path / "new.tsv", [
+        ("1", "", "to_block", "pattern"),
+        ("1", "", "address_label", "pattern"),
+        ("0", pw, "premises_prose", "pattern"),
+        ("0", pw, "to_block", "pattern"),
+        ("1", "", "to_block", "pattern"),
+    ])
+    assert h2h.main(["paired", "--old", str(old), "--new", str(new), "--save", str(tmp_path / "r.txt")]) == 0
+    report = capsys.readouterr().out
+    assert report == (tmp_path / "r.txt").read_text().rstrip("\n") + "\n"
+    counts = {k: int(line.split()[-1]) for line in report.splitlines()
+              for k in ("both right", "gained (wrong to right)", "lost (right to wrong)", "both wrong")
+              if line.strip().startswith(k)}
+    assert counts == {"both right": 1, "gained (wrong to right)": 1, "lost (right to wrong)": 1, "both wrong": 1}
+    assert "left out (failed to read, or no typed address, in either run)" in report
+    assert f"{nc}  ->  (right)" in report and f"(right)  ->  {pw}" in report
+    assert "address_stack  ->  premises_prose" in report     # the lost one's anchors
+    assert "(no address)  ->  address_label" in report       # the gained one's
+    assert "split another way in the new run (the scorer splits typed lines with the engine's own parser): 1" \
+        in report
+
+
+def test_paired_refuses_files_that_are_not_the_same_draw(tmp_path):
+    h2h = _script()
+    a = _flags(tmp_path / "a.tsv", [("1", "", "to_block", "pattern")] * 3)
+    b = _flags(tmp_path / "b.tsv", [("1", "", "to_block", "pattern")] * 2)
+    with pytest.raises(SystemExit, match="differ in length"):
+        h2h.main(["paired", "--old", str(a), "--new", str(b)])
+    c = _flags(tmp_path / "c.tsv", [("1", "", "to_block", "pattern")] * 3,
+               head="# loss flags: part dev, n 0, seed 1, standardizer form 1, drawn 3")
+    with pytest.raises(SystemExit, match="not the same draw"):
+        h2h.main(["paired", "--old", str(a), "--new", str(c)])
+    (tmp_path / "d.tsv").write_text("not a flags file\n")
+    with pytest.raises(SystemExit, match="not a flags file"):
+        h2h.main(["paired", "--old", str(a), "--new", str(tmp_path / "d.tsv")])

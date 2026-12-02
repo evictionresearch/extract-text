@@ -30,6 +30,9 @@ dependencies = ["pydantic>=2.7", "pillow>=10"]
 
 [project.optional-dependencies]
 parquet = ["pyarrow>=16"]
+# A second address splitter for scripts/splitter_check.py. It runs on this
+# computer; no engine calls it.
+splitter = ["usaddress>=0.5.10"]
 dev = [
   "extract-text[parquet]",
   "pytest>=8",

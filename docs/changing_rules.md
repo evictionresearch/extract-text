@@ -34,7 +34,9 @@ Do not run `extracttext_install()` without `source`, or the install in step 2 of
 
 ## 3. Find what to fix
 
-Start from the score of your graded documents:
+Start with the misses report, `address_misses(res, save = "misses_report.txt")` in R or `extract-text misses --out results/` at a terminal. It counts the addresses the engine got wrong by kind (none found, an address where the page has none, or a different one), by the part that differs (house number, direction, street name, street type, unit, city, ZIP), by the reason graders picked on the review page, and by the rule that found the address, and it shows the commonest masked shapes of the engine's address beside the grader's. A part or a rule that keeps coming up is the place to look first. Manual section 11, "Saying why an address is wrong, and counting the misses", has an example.
+
+Then look at the score of your graded documents:
 
 ```r
 score_documents(res, save = "score_report.txt")

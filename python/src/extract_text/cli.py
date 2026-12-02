@@ -8,6 +8,7 @@ Five subcommands cover the whole workflow:
     extract-text review --out RESULTS       build the human review page
     extract-text review --out RESULTS --serve   review and save corrections
     extract-text score --out RESULTS        score the engines against the corrections
+    extract-text misses --out RESULTS       where the addresses went wrong, in counts and shapes
     extract-text agree --out RESULTS FILE   how often graders agree, and merging their answers
     extract-text import --out RESULTS FILE  answers downloaded from the graders' page, as corrections
     extract-text templates learn --out RESULTS   form templates from the graded documents' boxes
@@ -121,6 +122,21 @@ def cmd_review(args):
     if args.rows and args.graders:
         page = write_review(args.out, seed=args.seed, graders=True, attorneys=args.attorneys,
                             order=args.order, overlap=args.overlap, rows=args.rows, pages=pages, **look)
+    elif args.only or args.unlisted:
+        only = list(args.only or [])
+        if args.unlisted:
+            from .casetable import address_checks
+
+            checks = address_checks(args.out)
+            if not checks:
+                raise SystemExit("No address check is saved for this scan. Run "
+                                 "`extract-text check-addresses` on it first.")
+            only += [doc for doc, c in checks.items()
+                     if c.get("address_check") in ("near", "no_match")]
+            if not only:
+                raise SystemExit("Every address that was checked is on the list.")
+        page = write_review(args.out, seed=args.seed, attorneys=args.attorneys, only=only,
+                            pages=pages)
     elif args.rows:
         # the settling page adds the attorney box wherever a grader answered
         # it; asking on every card saved an unread box as "no attorney"
@@ -163,6 +179,20 @@ def cmd_score(args):
         Path(args.save).parent.mkdir(parents=True, exist_ok=True)
         Path(args.save).write_text(text + "\n")
         print(f"Report saved to {args.save}", file=sys.stderr)
+    return 0
+
+
+def cmd_misses(args):
+    from .misses import report
+
+    try:
+        text = report(args.out, top=args.top, notes=args.notes)
+    except LookupError as e:
+        raise SystemExit(str(e))
+    print(text)
+    if args.save:
+        Path(args.save).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.save).write_text(text + "\n")
     return 0
 
 
@@ -271,6 +301,10 @@ def cmd_case_table(args):
     by_source = Counter(r["source"] for r in table)
     print(f"Documents in the table: {len(table)} (" + ", ".join(
         f"{n} {source}" for source, n in sorted(by_source.items())) + ")")
+    by_check = Counter(r["address_check"] for r in table if r["source"] != "graded")
+    if any(by_check[k] for k in ("match", "near", "no_match")):
+        print("Addresses the engine read and nobody graded, against the address list: "
+              + ", ".join(f"{by_check[k]} {k}" for k in ("match", "near", "no_match")))
     print(f"Table saved to {args.save}", file=sys.stderr)
     return 0
 
@@ -365,6 +399,13 @@ def main(argv=None):
                    help="a page of just these document numbers, showing every grader's "
                         "answer, for settling disagreements; with --graders, a blind "
                         "graders' page of just these documents that records each name")
+    a.add_argument("--only", type=_row_list, default=None, metavar="N,N,...",
+                   help="the plain page for just these document numbers, each form starting "
+                        "from the engine's reading; their answers do not count toward the "
+                        "accuracy estimate")
+    a.add_argument("--unlisted", action="store_true",
+                   help="the plain page for the documents whose address the address list did "
+                        "not confirm (near or no_match from `extract-text check-addresses`)")
     a.add_argument("--attorneys", type=_count_or_all, default=0, metavar="N",
                    help="also ask for the plaintiff's attorney on N documents drawn at "
                         "random (the same documents for every grader of a folder), or 'all'")
@@ -397,6 +438,19 @@ def main(argv=None):
     a.add_argument("--save", default=None, metavar="FILE",
                    help="also write the report to FILE (it holds no record values)")
     a.set_defaults(fn=cmd_score)
+
+    a = sub.add_parser("misses", help="where the engine's addresses went wrong: which parts, "
+                                      "why, and masked shapes, in counts only")
+    a.add_argument("--out", required=True, help="the scan's output directory")
+    a.add_argument("--top", type=int, default=15, metavar="N",
+                   help="how many of the commonest masked shapes to show for each kind (default 15)")
+    a.add_argument("--save", default=None, metavar="FILE",
+                   help="also write the report to FILE (it holds no record values and no notes)")
+    a.add_argument("--notes", default=None, metavar="FILE",
+                   help="write the graders' notes on the address to FILE, one per line with the "
+                        "document number and reason; they are never in the report. Keep FILE "
+                        "with the court documents: a note is typed by a person and may hold a value")
+    a.set_defaults(fn=cmd_misses)
 
     a = sub.add_parser("agree", help="how often graders agree on the documents they shared")
     a.add_argument("--out", required=True, help="the scan's output directory")

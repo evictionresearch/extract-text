@@ -93,6 +93,16 @@ landlord itself), clear both boxes.
 **Note.** For anything unusual: a name spelled two ways, a second address,
 an address on the next page, a block you are unsure of.
 
+**What went wrong with the address.** When you change the address, a short
+list appears under it. If you can tell why the software got it wrong (it
+read the attorney's or landlord's address, read another address, missed
+one printed where it did not look, met a hard scan, met an address printed
+in an unusual way, or the document has no address for the defendant), pick
+that one. The box beside it takes a few words about the pattern, such as
+"unit printed on the line above". Never type a name, an address, or a case
+number there. Both are optional; leave them empty when you are unsure. On a
+blind page the list does not appear.
+
 ## The boxes
 
 Colored boxes on the page image show where the engine read each value.
